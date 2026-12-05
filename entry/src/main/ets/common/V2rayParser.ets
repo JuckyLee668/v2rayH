@@ -239,6 +239,13 @@ function parseVless(link: string): ServerConfig | undefined {
   s.path = getParam(parts[1], 'path');
   s.host = getParam(parts[1], 'host');
   s.seed = getParam(parts[1], 'seed');
+  let vins = getParam(parts[1], 'allowInsecure');
+  if (vins.length === 0) {
+    vins = getParam(parts[1], 'insecure');
+  }
+  if (vins === '1' || vins === 'true') {
+    s.insecure = true;
+  }
   return s;
 }
 
@@ -288,6 +295,13 @@ function parseTrojan(link: string): ServerConfig | undefined {
   if (s.network.length === 0) { s.network = 'tcp'; }
   s.path = getParam(parts[1], 'path');
   s.host = getParam(parts[1], 'host');
+  let tins = getParam(parts[1], 'allowInsecure');
+  if (tins.length === 0) {
+    tins = getParam(parts[1], 'insecure');
+  }
+  if (tins === '1' || tins === 'true') {
+    s.insecure = true;
+  }
   return s;
 }
 
@@ -525,7 +539,9 @@ export function parseSubscription(content: string): ServerConfig[] {
   let lines = text.split('\n');
   for (let i = 0; i < lines.length; i++) {
     let s = parseShareLink(lines[i]);
-    if (s !== undefined) {
+    // 过滤订阅面板注入的元数据行（剩余流量/到期时间/官网），
+    // 这类节点地址不可达，混入列表会导致测速全部超时（issue #14）
+    if (s !== undefined && s.address !== 'subscription-info.invalid') {
       result.push(s);
     }
   }

@@ -189,9 +189,10 @@ func MeasureDownload(configJSON *C.char, singboxJSON *C.char, testURL *C.char, m
 		workers         = 4
 		warmupTarget    = 16 << 20 // 16MiB untimed
 		warmupMaxWait   = 5 * time.Second
-		timedMaxWait    = 20 * time.Second
+		timedMaxWait    = 10 * time.Second
+		stallTimeout    = 5 * time.Second
 		minTimedBytes   = 256 << 10
-		requestTimeout  = 45 * time.Second
+		requestTimeout  = 30 * time.Second
 		readBufSize     = 128 * 1024
 		monitorInterval = 10 * time.Millisecond
 	)
@@ -270,6 +271,8 @@ func MeasureDownload(configJSON *C.char, singboxJSON *C.char, testURL *C.char, m
 	start := time.Now()
 	var timedStart time.Time
 	var base int64
+	var lastTotal int64
+	lastProgress := start
 	tick := time.NewTicker(monitorInterval)
 	defer tick.Stop()
 	for {
@@ -279,6 +282,16 @@ func MeasureDownload(configJSON *C.char, singboxJSON *C.char, testURL *C.char, m
 			cur := total.Load()
 			if cur > 0 && firstByte.IsZero() {
 				firstByte = now
+			}
+			if cur != lastTotal {
+				lastTotal = cur
+				lastProgress = now
+			}
+			// No new data for stallTimeout (dead node): abort early so the
+			// batch moves on to the next node instead of waiting for the
+			// full timed window.
+			if now.Sub(lastProgress) >= stallTimeout {
+				goto done
 			}
 			if timedStart.IsZero() {
 				if cur >= warmup || now.Sub(start) >= warmupMaxWait {

@@ -110,6 +110,31 @@ function buildStreamSettings(s: ServerConfig): string {
   return '{' + parts.join(',') + '}';
 }
 
+function buildHysteriaStreamSettings(s: ServerConfig): string {
+  let parts: string[] = [];
+  parts.push(q('network') + ':' + q('hysteria'));
+  parts.push(q('security') + ':' + q('tls'));
+  let ts = '{' + q('serverName') + ':' + q(s.sni)
+    + ',' + q('alpn') + ':' + alpnArray(s.alpn.length > 0 ? s.alpn : 'h3') + '}';
+  parts.push(q('tlsSettings') + ':' + ts);
+  parts.push(q('hysteriaSettings') + ':{' + q('version') + ':2,' + q('auth') + ':' + q(s.password)
+    + ',' + q('udpIdleTimeout') + ':60}');
+  let masks: string[] = [];
+  if (s.obfs.length > 0) {
+    masks.push('{' + q('type') + ':' + q('salamander') + ',' + q('settings') + ':{'
+      + q('password') + ':' + q(s.obfsPassword) + '}}');
+  }
+  if (s.ports.length > 0) {
+    masks.push('{' + q('type') + ':' + q('udphop') + ',' + q('settings') + ':{'
+      + q('mode') + ':' + q('intervallocal,intervalremote') + ',' + q('interval') + ':30,'
+      + q('remotePorts') + ':' + q(s.ports) + '}}');
+  }
+  if (masks.length > 0) {
+    parts.push(q('finalmask') + ':{' + q('udp') + ':[' + masks.join(',') + ']}');
+  }
+  return '{' + parts.join(',') + '}';
+}
+
 function buildProxyOutbound(s: ServerConfig): string {
   let stream = buildStreamSettings(s);
   let body = '';
@@ -140,6 +165,11 @@ function buildProxyOutbound(s: ServerConfig): string {
     server += '}';
     body = '{' + q('protocol') + ':' + q(s.protocol) + ',' + q('settings') + ':{' + q('servers') + ':[' + server + ']}'
       + ',' + q('streamSettings') + ':' + stream + '}';
+  } else if (s.protocol === 'hy2') {
+    let settings = '{' + q('version') + ':2,' + q('address') + ':' + q(s.address) + ','
+      + q('port') + ':' + s.port.toString() + '}';
+    body = '{' + q('protocol') + ':' + q('hysteria') + ',' + q('settings') + ':' + settings
+      + ',' + q('streamSettings') + ':' + buildHysteriaStreamSettings(s) + '}';
   } else {
     body = '{' + q('protocol') + ':' + q('freedom') + '}';
   }
@@ -147,9 +177,11 @@ function buildProxyOutbound(s: ServerConfig): string {
 }
 
 const TUN_INBOUND: string = '{"tag":"tun-in","protocol":"tun","settings":{"name":"vpn-tun","mtu":1400,"userLevel":0}'
-  + ',"sniffing":{"enabled":true,"destOverride":["http","tls"]}}';
+  + ',"sniffing":{"enabled":true,"destOverride":["http","tls","quic"]}}';
 const LOCAL_PROXY_INBOUND: string = '{"tag":"http-in","protocol":"http","listen":"127.0.0.1","port":10809,"settings":{"auth":"noauth"}}';
-const DIRECT_OUTBOUND: string = '{"protocol":"freedom","tag":"direct"}';
+const LOCAL_SOCKS_INBOUND: string = '{"tag":"socks-in","protocol":"socks","listen":"127.0.0.1","port":10808,'
+  + '"settings":{"auth":"noauth","udp":true,"ip":"127.0.0.1"}}';
+const DIRECT_OUTBOUND: string = '{"protocol":"freedom","settings":{"domainStrategy":"UseIP"},"tag":"direct"}';
 const BLOCK_OUTBOUND: string = '{"protocol":"blackhole","tag":"block"}';
 const DNS_OUT_OUTBOUND: string = '{"protocol":"dns","tag":"dns-out"}';
 const DNS_SECTION: string = '{"servers":['
@@ -184,21 +216,23 @@ function domainList(items: string[]): string {
 function buildRouting(r: RoutingOptions): string {
   let rules: string[] = [];
   rules.push('{"type":"field","inboundTag":["tun-in"],"port":53,"outboundTag":"dns-out"}');
-  rules.push('{"type":"field","inboundTag":["http-in"],"outboundTag":"proxy"}');
+  rules.push('{"type":"field","inboundTag":["http-in","socks-in"],"outboundTag":"proxy"}');
   rules.push('{"type":"field","ip":["223.5.5.5"],"outboundTag":"direct"}');
   rules.push('{"type":"field","ip":["geoip:private"],"outboundTag":"direct"}');
   if (r.blockAds) {
     rules.push('{"type":"field","domain":["geosite:category-ads-all"],"outboundTag":"block"}');
   }
-  if (r.bypassCn) {
-    rules.push('{"type":"field","domain":["geosite:cn"],"outboundTag":"direct"}');
-    rules.push('{"type":"field","ip":["geoip:cn"],"outboundTag":"direct"}');
+  // 用户强制代理的域名优先级最高，必须先于 geosite:cn / geoip:cn 直连规则，
+  // 否则命中 cn 的站点会被提前送进 direct（issue #13）
+  if (r.proxyDomains.length > 0) {
+    rules.push('{"type":"field","domain":' + domainList(r.proxyDomains) + ',"outboundTag":"proxy"}');
   }
   if (r.directDomains.length > 0) {
     rules.push('{"type":"field","domain":' + domainList(r.directDomains) + ',"outboundTag":"direct"}');
   }
-  if (r.proxyDomains.length > 0) {
-    rules.push('{"type":"field","domain":' + domainList(r.proxyDomains) + ',"outboundTag":"proxy"}');
+  if (r.bypassCn) {
+    rules.push('{"type":"field","domain":["geosite:cn"],"outboundTag":"direct"}');
+    rules.push('{"type":"field","ip":["geoip:cn"],"outboundTag":"direct"}');
   }
   let strategy = r.domainStrategy.length > 0 ? r.domainStrategy : 'IPIfNonMatch';
   return '{"domainStrategy":' + q(strategy) + ',"rules":[' + rules.join(',') + ']}';
@@ -236,7 +270,7 @@ function buildVpnXrayConfig(proxyOutbound: string, logErrorPath: string, routing
   return '{' + q('log') + ':' + logCfg
     + ',' + q('dns') + ':' + DNS_SECTION
     + ',' + q('policy') + ':' + WEAK_LINK_POLICY
-    + ',' + q('inbounds') + ':[' + TUN_INBOUND + ',' + LOCAL_PROXY_INBOUND + ']'
+    + ',' + q('inbounds') + ':[' + TUN_INBOUND + ',' + LOCAL_PROXY_INBOUND + ',' + LOCAL_SOCKS_INBOUND + ']'
     + ',' + q('outbounds') + ':[' + outbounds + ']'
     + ',' + q('routing') + ':' + buildRouting(routing)
     + '}';

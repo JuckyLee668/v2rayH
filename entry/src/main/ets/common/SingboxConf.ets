@@ -12,7 +12,16 @@ export function usesSingboxKernel(s: ServerConfig): boolean {
   if (s.kernel === 'xray') {
     return false;
   }
-  return s.protocol === 'hy2' || s.protocol === 'tuic' || s.protocol === 'anytls';
+  if (s.protocol === 'tuic' || s.protocol === 'anytls') {
+    return true;
+  }
+  // 新版 Xray 已移除 allowInsecure，需要跳过证书校验的 TLS 节点一律交给
+  // sing-box 承载（其 tls.insecure 可用），否则 TLS 校验失败导致全部超时（issue #14）
+  if (s.insecure && s.security === 'tls') {
+    return true;
+  }
+  // hy2 默认由 Xray 原生承载，不再经 sing-box 链式转发（issue #12）
+  return s.protocol === 'hy2' && s.insecure;
 }
 
 function tlsFields(s: ServerConfig): string[] {

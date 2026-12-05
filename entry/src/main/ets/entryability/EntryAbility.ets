@@ -2,6 +2,9 @@ import { AbilityConstant, ConfigurationConstant, UIAbility, Want, Configuration 
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { window } from '@kit.ArkUI';
+import { wantAgent, WantAgent } from '@kit.AbilityKit';
+import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
+import { fileIo as fs } from '@kit.CoreFileKit';
 import { AppContextHolder } from '../common/AppContextHolder';
 
 const DOMAIN = 0x0000;
@@ -84,8 +87,53 @@ export default class EntryAbility extends UIAbility {
 
   onBackground(): void {
     // Ability has back to background; the VPN extension keeps the tunnel alive.
-    // When "后台保活" is enabled a DATA_TRANSFER continuous task is already
-    // running (started at connect), so this process stays unfrozen.
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onBackground');
+    this.startVpnKeepAliveTask();
+  }
+
+  private vpnRunning(): boolean {
+    let ctx = AppContextHolder.get();
+    if (ctx === undefined) {
+      return false;
+    }
+    try {
+      let path = ctx.filesDir + '/heartbeat.txt';
+      if (!fs.accessSync(path)) {
+        return false;
+      }
+      // 心跳由 VPN 扩展每 10 秒写入；超过 60 秒未更新视为 VPN 已停止
+      return (Date.now() / 1000 - fs.statSync(path).mtime) < 60;
+    } catch (err) {
+      return false;
+    }
+  }
+
+  private startVpnKeepAliveTask(): void {
+    // VPN 连接期间属于持续数据传输场景：按官方 FAQ 方案，退后台时申请
+    // DATA_TRANSFER 长时任务，防止主进程与 VPN 扩展进程被系统冻结导致
+    // VPN 断开（issue #15）
+    if (!this.vpnRunning()) {
+      return;
+    }
+    let ctx = this.context;
+    let wantAgentInfo: wantAgent.WantAgentInfo = {
+      wants: [{
+        bundleName: 'com.xii.v2rayh',
+        abilityName: 'EntryAbility'
+      }],
+      operationType: wantAgent.OperationType.START_ABILITY,
+      requestCode: 0
+    };
+    wantAgent.getWantAgent(wantAgentInfo).then((agent: WantAgent) => {
+      backgroundTaskManager.startBackgroundRunning(ctx,
+        backgroundTaskManager.BackgroundMode.DATA_TRANSFER, agent).then(() => {
+        hilog.info(DOMAIN, 'testTag', 'vpn keep-alive task started on background');
+      }).catch((err: BusinessError) => {
+        // 已有长时任务在运行时忽略（如"后台保活"开关已开启）
+        hilog.warn(DOMAIN, 'testTag', 'vpn keep-alive task not started: %{public}s', JSON.stringify(err));
+      });
+    }).catch((err: BusinessError) => {
+      hilog.error(DOMAIN, 'testTag', 'getWantAgent failed: %{public}s', JSON.stringify(err));
+    });
   }
 }
