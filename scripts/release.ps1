@@ -21,6 +21,7 @@ param(
     [switch]$SkipBuild,
     [switch]$IncludeSigned,
     [switch]$Draft,
+    [switch]$Prerelease,
     [switch]$DryRun
 )
 
@@ -111,6 +112,7 @@ if ($useNotesFile) {
 $ghArgs = @("release", "create", $Tag, "--title", "v2rayH $Version")
 if ($useNotesFile) { $ghArgs += @("--notes-file", $notesFile) } else { $ghArgs += "--generate-notes" }
 if ($Draft) { $ghArgs += "--draft" }
+if ($Prerelease) { $ghArgs += "--prerelease" }
 $ghArgs += $assets
 
 if ($DryRun) {
