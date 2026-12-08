@@ -28,8 +28,8 @@ export class SubscriptionFetcher {
       let resp = await req.request(url, {
         method: http.RequestMethod.GET,
         expectDataType: http.HttpDataType.STRING,
-        connectTimeout: 60000,
-        readTimeout: 60000,
+        connectTimeout: 20000,
+        readTimeout: 40000,
         header: { 'User-Agent': 'v2rayNG/1.0' } as Record<string, string>
       });
       if (resp.responseCode === 200) {

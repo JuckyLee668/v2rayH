@@ -1262,12 +1262,12 @@ export class AppState {
       }
     }
     let last: string = '';
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; attempt < 2; attempt++) {
       last = await SubscriptionFetcher.fetchText(url);
       if (last.length > 0) {
         return last;
       }
-      if (attempt < 2) {
+      if (attempt < 1) {
         await sleepMs(800);
       }
     }
@@ -1288,6 +1288,16 @@ export class AppState {
       return;
     }
     this.busy = true;
+    try {
+      await this.doUpdateGroupSubscription(index, name, url);
+    } catch (e) {
+      this.status = '「' + name + '」更新失败: ' + JSON.stringify(e);
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private async doUpdateGroupSubscription(index: number, name: string, url: string): Promise<void> {
     this.status = (this.connected ? '正在通过代理更新订阅: ' : '正在更新订阅: ') + name + '...';
     let content = await this.fetchSubscriptionText(url);
     let userinfo = this.parseSubUserinfo(SubscriptionFetcher.lastUserinfo);
@@ -1295,7 +1305,6 @@ export class AppState {
     if (list.length === 0) {
       let reason = SubscriptionFetcher.lastError.length > 0 ? SubscriptionFetcher.lastError : '内容无法解析';
       this.status = '「' + name + '」更新失败: ' + reason;
-      this.busy = false;
       return;
     }
     let prevKey = index === this.activeGroup ? this.nodeKey(this.selected) : '';
@@ -1341,13 +1350,11 @@ export class AppState {
       this.pings = [];
       this.speeds = [];
       if (this.connected) {
-        this.busy = false;
         await this.switchNode();
         return;
       }
     }
     this.status = '「' + name + '」已更新，共 ' + list.length.toString() + ' 个节点';
-    this.busy = false;
   }
 
   async updateAllGroups(): Promise<void> {
