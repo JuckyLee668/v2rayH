@@ -25,11 +25,14 @@ import (
 	dnstransport "github.com/sagernet/sing-box/dns/transport"
 	"github.com/sagernet/sing-box/dns/transport/local"
 	"github.com/sagernet/sing-box/option"
+	"github.com/sagernet/sing-box/protocol/anytls"
 	"github.com/sagernet/sing-box/protocol/block"
 	"github.com/sagernet/sing-box/protocol/direct"
 	"github.com/sagernet/sing-box/protocol/hysteria2"
+	"github.com/sagernet/sing-box/protocol/http"
 	"github.com/sagernet/sing-box/protocol/mixed"
 	"github.com/sagernet/sing-box/protocol/shadowsocks"
+	"github.com/sagernet/sing-box/protocol/socks"
 	"github.com/sagernet/sing-box/protocol/trojan"
 	"github.com/sagernet/sing-box/protocol/tuic"
 	"github.com/sagernet/sing-box/protocol/vless"
@@ -51,6 +54,9 @@ func buildContext() context.Context {
 	shadowsocks.RegisterOutbound(outReg)
 	hysteria2.RegisterOutbound(outReg)
 	tuic.RegisterOutbound(outReg)
+	anytls.RegisterOutbound(outReg)
+	http.RegisterOutbound(outReg)
+	socks.RegisterOutbound(outReg)
 
 	epReg := endpoint.NewRegistry()
 
