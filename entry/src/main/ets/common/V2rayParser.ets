@@ -67,6 +67,9 @@ export function buildShareLink(s: ServerConfig): string {
     appendParam(q, 'seed', s.seed);
     appendParam(q, 'path', s.path);
     appendParam(q, 'host', s.host);
+    if (s.insecure) {
+      q.push('allowInsecure=1');
+    }
     return 'vless://' + s.uuid + '@' + s.address + ':' + s.port.toString()
       + '?' + q.join('&') + '#' + encodeURIComponent(defaultNodeName(s));
   }
@@ -96,6 +99,9 @@ export function buildShareLink(s: ServerConfig): string {
     appendParam(q, 'type', s.network.length > 0 && s.network !== 'tcp' ? s.network : '');
     appendParam(q, 'path', s.path);
     appendParam(q, 'host', s.host);
+    if (s.insecure) {
+      q.push('allowInsecure=1');
+    }
     return 'trojan://' + encodeURIComponent(s.password) + '@' + s.address + ':' + s.port.toString()
       + '?' + q.join('&') + '#' + encodeURIComponent(defaultNodeName(s));
   }
