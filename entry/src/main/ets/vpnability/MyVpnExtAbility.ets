@@ -304,6 +304,8 @@ export default class MyVpnExtAbility extends VpnExtensionAbility {
       this.log('startSingbox code=' + sbCode.toString() + ' sbErr=' + testNapi.getSingboxError());
       if (sbCode !== 0) {
         this.log('sing-box start failed, abort vpn start');
+        this.writeFatalError('sing-box 内核启动失败: ' + testNapi.getSingboxError());
+        this.abortVpnStart();
         return;
       }
     }
@@ -311,6 +313,32 @@ export default class MyVpnExtAbility extends VpnExtensionAbility {
     this.log('startVpnTun code=' + code.toString() + ' lastErr=' + testNapi.getLastError());
     if (code === 0) {
       this.startHeartbeat();
+    } else {
+      this.writeFatalError('xray 内核启动失败: ' + testNapi.getLastError());
+      this.abortVpnStart();
+    }
+  }
+
+  private writeFatalError(msg: string): void {
+    try {
+      let path = this.context.filesDir + '/vpn_fatal.txt';
+      let f = fs.openSync(path, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
+      fs.writeSync(f.fd, msg);
+      fs.closeSync(f);
+    } catch (e) {
+      console.error('write fatal error failed: ' + JSON.stringify(e));
+    }
+  }
+
+  private abortVpnStart(): void {
+    // 内核启动失败时立即销毁 TUN，避免系统流量长期被黑洞
+    if (this.vpnConnection) {
+      this.log('kernel start failed, destroying tun');
+      this.vpnConnection.destroy().then(() => {
+        this.log('vpn destroy success');
+      }).catch((err: Error) => {
+        this.log('vpn destroy failed: ' + JSON.stringify(err));
+      });
     }
   }
 }

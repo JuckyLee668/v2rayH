@@ -47,6 +47,8 @@ const LOG_TAIL_LINES: number = 400;
 const VPN_WATCHDOG_INTERVAL_MS: number = 10000;
 const VPN_HEARTBEAT_STALE_MS: number = 35000;
 const VPN_START_GRACE_MS: number = 30000;
+const VPN_KERNEL_FATAL_FILE: string = 'vpn_fatal.txt';
+const VPN_KERNEL_FATAL_EARLY_MS: number = 4000;
 
 const SOCKS_HOST: string = '127.0.0.1';
 const SOCKS_PORT: number = 10809;
@@ -356,6 +358,93 @@ export class AppState {
     }
   }
 
+  private readVpnFatalError(): string {
+    let ctx = AppContextHolder.get();
+    if (ctx === undefined) {
+      return '';
+    }
+    try {
+      let path = ctx.filesDir + '/' + VPN_KERNEL_FATAL_FILE;
+      if (!fs.accessSync(path)) {
+        return '';
+      }
+      let stat = fs.statSync(path);
+      if (stat.size <= 0) {
+        return '';
+      }
+      let f = fs.openSync(path, fs.OpenMode.READ_ONLY);
+      let buf = new ArrayBuffer(stat.size);
+      fs.readSync(f.fd, buf);
+      fs.closeSync(f);
+      let msg = buffer.from(buf).toString('utf-8').trim();
+      return msg.length > 0 ? msg : '';
+    } catch (e) {
+      console.error('readVpnFatalError failed: ' + JSON.stringify(e));
+      return '';
+    }
+  }
+
+  private clearVpnFatalError(): void {
+    let ctx = AppContextHolder.get();
+    if (ctx === undefined) {
+      return;
+    }
+    try {
+      let path = ctx.filesDir + '/' + VPN_KERNEL_FATAL_FILE;
+      if (fs.accessSync(path)) {
+        fs.unlinkSync(path);
+      }
+    } catch (e) {
+      console.error('clearVpnFatalError failed: ' + JSON.stringify(e));
+    }
+  }
+
+  private shortenFatalMsg(msg: string): string {
+    let parts = msg.split('> ');
+    let tail = parts.length > 1 ? parts[parts.length - 1].trim() : msg;
+    if (tail.length > 90) {
+      tail = tail.substring(0, 90) + '...';
+    }
+    return tail;
+  }
+
+  private async handleVpnKernelFatal(msg: string): Promise<void> {
+    if (!this.connected) {
+      this.clearVpnFatalError();
+      return;
+    }
+    this.appendRuntimeLog('[vpn] ' + msg);
+    this.clearVpnFatalError();
+    this.stopFailoverMonitor();
+    this.stopKeepAliveTask();
+    this.stopVpnWatchdog();
+    this.endTrafficSession();
+    this.failoverSwitchCount = 0;
+    this.exitIp = '';
+    this.vpnIntentionalRestart = true;
+    try {
+      await vpnExtension.stopVpnExtensionAbility(VPN_WANT);
+    } catch (e) {
+      console.error('stopVpn during kernel fatal failed: ' + JSON.stringify(e));
+    }
+    this.vpnIntentionalRestart = false;
+    this.connected = false;
+    this.ipBusy = false;
+    this.status = '内核启动失败，已断开: ' + this.shortenFatalMsg(msg);
+  }
+
+  private scheduleKernelFatalEarlyCheck(): void {
+    setTimeout(() => {
+      if (!this.connected) {
+        return;
+      }
+      let fatal = this.readVpnFatalError();
+      if (fatal.length > 0) {
+        this.handleVpnKernelFatal(fatal);
+      }
+    }, VPN_KERNEL_FATAL_EARLY_MS);
+  }
+
   private startVpnWatchdog(): void {
     if (!this.connected) {
       return;
@@ -382,6 +471,11 @@ export class AppState {
       return;
     }
     if (Date.now() - this.vpnLastStartAt < VPN_START_GRACE_MS) {
+      return;
+    }
+    let fatal: string = this.readVpnFatalError();
+    if (fatal.length > 0) {
+      await this.handleVpnKernelFatal(fatal);
       return;
     }
     let healthy: boolean = this.vpnExtensionHealthy();
@@ -418,6 +512,7 @@ export class AppState {
       this.startKeepAliveTask();
       this.beginTrafficSession();
       this.appendRuntimeLog('[vpn] VPN 扩展自动重启成功');
+      this.scheduleKernelFatalEarlyCheck();
     } else {
       this.connected = false;
       this.ipBusy = false;
@@ -433,6 +528,21 @@ export class AppState {
 
   async onAppStartVpnCheck(): Promise<void> {
     if (this.connected) {
+      return;
+    }
+    let fatal: string = this.readVpnFatalError();
+    if (fatal.length > 0) {
+      // 上次连接时内核启动失败：清理残留扩展并提示，而不是恢复连接状态
+      this.appendRuntimeLog('[vpn] ' + fatal);
+      this.clearVpnFatalError();
+      this.vpnIntentionalRestart = true;
+      try {
+        await vpnExtension.stopVpnExtensionAbility(VPN_WANT);
+      } catch (e) {
+        console.error('stopVpn during startup fatal check failed: ' + JSON.stringify(e));
+      }
+      this.vpnIntentionalRestart = false;
+      this.status = '内核启动失败，已断开: ' + this.shortenFatalMsg(fatal);
       return;
     }
     if (this.vpnExtensionHealthy()) {
@@ -1855,7 +1965,8 @@ export class AppState {
     }
     let urls: string[] = [
       'http://speed.cloudflare.com/__down?bytes=' + (mb * 1000000).toString(),
-      'http://proof.ovh.net/files/' + ovhFile
+      'https://proof.ovh.net/files/' + ovhFile,
+      'http://cachefly.cachefly.net/100mb.test'
     ];
     for (let i = 0; i < urls.length; i++) {
       let bps: number = -1;
@@ -1963,6 +2074,7 @@ export class AppState {
       return;
     }
     this.applyServerConfig();
+    this.clearVpnFatalError();
     this.exitIp = '';
     this.ipError = '';
     this.status = '正在连接: ' + this.nodeName();
@@ -1978,6 +2090,7 @@ export class AppState {
       this.refreshExitIp();
       this.startKeepAliveTask();
       this.startVpnWatchdog();
+      this.scheduleKernelFatalEarlyCheck();
     } else {
       this.connected = false;
       this.ipBusy = false;
@@ -2097,6 +2210,7 @@ export class AppState {
       this.status = '';
       this.refreshExitIp();
       this.startVpnWatchdog();
+      this.scheduleKernelFatalEarlyCheck();
     } else {
       this.connected = false;
       this.ipBusy = false;
