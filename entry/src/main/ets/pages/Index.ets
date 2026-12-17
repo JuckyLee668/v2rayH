@@ -61,6 +61,10 @@ struct Index {
     }
   }
 
+  onPageShow(): void {
+    this.app.onAppForeground();
+  }
+
   @Builder
   tabItem(label: string, icon: Resource, idx: number) {
     Column({ space: 2 }) {

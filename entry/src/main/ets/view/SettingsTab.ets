@@ -150,7 +150,7 @@ export struct SettingsTab {
   navPage() {
     Column({ space: 12 }) {
       this.navRow($r('sys.symbol.paintbrush_pointed_filled_circle'), '外观', '深色模式与主题色 · ' + this.app.darkModeText(), SET_APPEARANCE)
-      this.navRow($r('sys.symbol.arrow_2_circlepath'), '连接', '启动自动连接 · 故障转移 · 后台保活', SET_CONN)
+      this.navRow($r('sys.symbol.arrow_2_circlepath'), '连接', '启动自动连接 · 故障转移', SET_CONN)
       this.navRow($r('sys.symbol.timer_circle_fill'), '测速', '包大小 ' + this.app.speedTestMB.toString() + 'MB · 并发 ' + this.app.speedTestConcurrency.toString() + ' · 延迟超时 ' + this.app.pingTimeoutSec.toString() + 's', SET_SPEED)
       this.navRow($r('sys.symbol.doc'), '备份与还原', '导出 / 导入配置', SET_BACKUP)
       this.navRow($r('sys.symbol.doc_plaintext'), '运行日志', '查看 VPN 与内核日志', SET_LOGS)
@@ -533,34 +533,6 @@ export struct SettingsTab {
         .width('100%')
         .alignItems(VerticalAlign.Center)
         .padding({ left: 16, right: 16, top: 13, bottom: 13 })
-
-        Divider()
-          .strokeWidth(1)
-          .color(AppTheme.DIVIDER)
-
-        Row() {
-          Column() {
-            Text('后台保活')
-              .fontSize(14)
-              .fontColor(AppTheme.TEXT)
-            Text('连接期间退至后台保持 VPN 运行，可能增加耗电')
-              .fontSize(11)
-              .fontColor(AppTheme.TEXT_SUB)
-              .margin({ top: 2 })
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-          }
-          .layoutWeight(1)
-          .alignItems(HorizontalAlign.Start)
-
-          Toggle({ type: ToggleType.Switch, isOn: this.app.keepAlive })
-            .onChange((v: boolean) => {
-              this.app.setKeepAlive(v);
-            })
-        }
-        .width('100%')
-        .alignItems(VerticalAlign.Center)
-        .padding({ left: 16, right: 16, top: 13, bottom: 13 })
       }
       .width('100%')
       .backgroundColor(AppTheme.CARD_BG)
@@ -568,7 +540,7 @@ export struct SettingsTab {
       .margin({ top: 18 })
       .shadow({ radius: 14, color: '#10000000', offsetY: 3 })
 
-      Text('开启故障转移后，连接期间每 45 秒检测一次当前节点，连续 2 次不可达时自动切换到下一节点；切换后冷却 2 分钟再继续检测，所有节点均不可用时停止切换。\n开启后台保活后，连接时申请数据传输长时任务，通知栏会显示常驻提醒，删除通知即停止保活；断开连接或关闭开关时自动取消。')
+      Text('开启故障转移后，连接期间每 45 秒检测一次当前节点，连续 2 次不可达时自动切换到下一节点；切换后冷却 2 分钟再继续检测，所有节点均不可用时停止切换。\n连接期间会自动申请数据传输长时任务保活，避免 VPN 扩展被系统冻结。通知栏会显示常驻提醒，删除通知即停止本次连接的保活；断开连接时自动取消。')
         .fontSize(11)
         .fontColor(AppTheme.TEXT_WEAK)
         .width('100%')

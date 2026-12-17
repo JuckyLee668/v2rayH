@@ -2,10 +2,9 @@ import { AbilityConstant, ConfigurationConstant, UIAbility, Want, Configuration 
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { window } from '@kit.ArkUI';
-import { wantAgent, WantAgent } from '@kit.AbilityKit';
-import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { AppContextHolder } from '../common/AppContextHolder';
+import { VpnKeepAlive } from '../common/VpnKeepAlive';
 
 const DOMAIN = 0x0000;
 
@@ -24,6 +23,7 @@ export default class EntryAbility extends UIAbility {
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onCreate');
     AppContextHolder.set(this.context);
+    VpnKeepAlive.attach(this.context);
     AppStorage.setOrCreate('systemDarkFlag',
       this.context.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK);
   }
@@ -83,12 +83,16 @@ export default class EntryAbility extends UIAbility {
   onForeground(): void {
     // Ability has brought to foreground
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onForeground');
+    VpnKeepAlive.onForeground();
   }
 
   onBackground(): void {
-    // Ability has back to background; the VPN extension keeps the tunnel alive.
+    // VPN 连接期间退到后台必须由 UIAbility 申请长时任务，否则主进程被冻结后
+    // 会连带停止 VPN 扩展；扩展进程自己申请长时任务会被系统拒绝（401）
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onBackground');
-    this.startVpnKeepAliveTask();
+    if (VpnKeepAlive.isWanted() || this.vpnRunning()) {
+      VpnKeepAlive.ensure();
+    }
   }
 
   private vpnRunning(): boolean {
@@ -101,39 +105,11 @@ export default class EntryAbility extends UIAbility {
       if (!fs.accessSync(path)) {
         return false;
       }
-      // 心跳由 VPN 扩展每 10 秒写入；超过 60 秒未更新视为 VPN 已停止
+      // 心跳由 VPN 扩展每 5 秒写入；超过 60 秒未更新视为 VPN 已停止
       return (Date.now() / 1000 - fs.statSync(path).mtime) < 60;
     } catch (err) {
       return false;
     }
   }
 
-  private startVpnKeepAliveTask(): void {
-    // VPN 连接期间属于持续数据传输场景：按官方 FAQ 方案，退后台时申请
-    // DATA_TRANSFER 长时任务，防止主进程与 VPN 扩展进程被系统冻结导致
-    // VPN 断开（issue #15）
-    if (!this.vpnRunning()) {
-      return;
-    }
-    let ctx = this.context;
-    let wantAgentInfo: wantAgent.WantAgentInfo = {
-      wants: [{
-        bundleName: 'com.xii.v2rayh',
-        abilityName: 'EntryAbility'
-      }],
-      operationType: wantAgent.OperationType.START_ABILITY,
-      requestCode: 0
-    };
-    wantAgent.getWantAgent(wantAgentInfo).then((agent: WantAgent) => {
-      backgroundTaskManager.startBackgroundRunning(ctx,
-        backgroundTaskManager.BackgroundMode.DATA_TRANSFER, agent).then(() => {
-        hilog.info(DOMAIN, 'testTag', 'vpn keep-alive task started on background');
-      }).catch((err: BusinessError) => {
-        // 已有长时任务在运行时忽略（如"后台保活"开关已开启）
-        hilog.warn(DOMAIN, 'testTag', 'vpn keep-alive task not started: %{public}s', JSON.stringify(err));
-      });
-    }).catch((err: BusinessError) => {
-      hilog.error(DOMAIN, 'testTag', 'getWantAgent failed: %{public}s', JSON.stringify(err));
-    });
-  }
 }

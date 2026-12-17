@@ -41,7 +41,7 @@
         "label": "$string:EntryAbility_label",
         "startWindowIcon": "$media:startIcon",
         "startWindowBackground": "$color:start_window_background",
-        "backgroundModes": ["dataTransfer"],
+        "backgroundModes": ["dataTransfer", "taskKeeping"],
         "exported": true,
         "skills": [
           {

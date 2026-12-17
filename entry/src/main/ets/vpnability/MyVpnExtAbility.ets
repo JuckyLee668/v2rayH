@@ -1,6 +1,6 @@
 import { VpnExtensionAbility, vpnExtension } from '@kit.NetworkKit';
-import { Want, wantAgent, WantAgent } from '@kit.AbilityKit';
-import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
+import { Want } from '@kit.AbilityKit';
+import { BusinessError } from '@kit.BasicServicesKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { buffer } from '@kit.ArkTS';
 import testNapi from 'libentry.so';
@@ -20,6 +20,8 @@ export default class MyVpnExtAbility extends VpnExtensionAbility {
   private configFile: string = '';
   private singboxConfigFile: string = '';
   private heartbeatTimerId: number = -1;
+  private started: boolean = false;
+  private createAttempts: number = 0;
 
   private log(msg: string): void {
     console.info('MyVpnExtAbility: ' + msg);
@@ -101,31 +103,22 @@ export default class MyVpnExtAbility extends VpnExtensionAbility {
     }
     this.rotateLog();
     this.log('=== onCreate ===');
-    this.startOwnKeepAliveTask();
     this.setupVpn();
   }
 
-  private async startOwnKeepAliveTask(): Promise<void> {
-    try {
-      let wantAgentInfo: wantAgent.WantAgentInfo = {
-        wants: [{
-          bundleName: SELF_BUNDLE,
-          abilityName: 'EntryAbility'
-        }],
-        operationType: wantAgent.OperationType.START_ABILITY,
-        requestCode: 0
-      };
-      let agent: WantAgent = await wantAgent.getWantAgent(wantAgentInfo);
-      await backgroundTaskManager.startBackgroundRunning(this.context,
-        backgroundTaskManager.BackgroundMode.DATA_TRANSFER, agent);
-      this.log('extension keep-alive task started');
-    } catch (e) {
-      this.log('extension keep-alive task not started: ' + JSON.stringify(e));
+  onRequest(want: Want, startId: number): void {
+    // 进程被系统保留后再次 start 时不会走 onCreate，这里必须重建隧道
+    if (this.started) {
+      return;
     }
+    this.log('=== onRequest ===');
+    this.setupVpn();
   }
 
   onDestroy(): void {
     this.log('=== onDestroy ===');
+    this.started = false;
+    this.createAttempts = 0;
     this.stopHeartbeat();
     testNapi.stopVpn();
     testNapi.stopSingbox();
@@ -161,12 +154,16 @@ export default class MyVpnExtAbility extends VpnExtensionAbility {
   }
 
   private setupVpn(): void {
+    if (this.started) {
+      return;
+    }
     let xrayConfig = this.readConfig();
     this.log('xray config length=' + xrayConfig.length.toString());
     if (xrayConfig.length === 0) {
       this.log('no xray config, abort');
       return;
     }
+    this.started = true;
     let singboxConfig = this.readConfigFile(this.singboxConfigFile);
     this.log('singbox config length=' + singboxConfig.length.toString());
 
@@ -245,6 +242,7 @@ export default class MyVpnExtAbility extends VpnExtensionAbility {
 
     this.log('calling create(config)');
     this.vpnConnection.create(config).then((fd: number) => {
+      this.createAttempts = 0;
       this.log('vpn create success, fd=' + fd.toString());
       let conn = this.vpnConnection;
       if (conn) {
@@ -259,8 +257,21 @@ export default class MyVpnExtAbility extends VpnExtensionAbility {
           this.startKernel(fd, xrayConfig, singboxConfig);
         }
       }
-    }).catch((err: Error) => {
+    }).catch((err: BusinessError) => {
       this.log('vpn create failed: ' + JSON.stringify(err));
+      this.createAttempts++;
+      if (this.createAttempts <= 1) {
+        // 旧 VPN 尚未销毁会返回 2203002，稍后重建一次
+        setTimeout(() => {
+          this.started = false;
+          this.setupVpn();
+        }, 1000);
+        return;
+      }
+      this.started = false;
+      this.createAttempts = 0;
+      this.writeFatalError('VPN 创建失败: ' + JSON.stringify(err));
+      this.abortVpnStart();
     });
   }
 
@@ -269,7 +280,7 @@ export default class MyVpnExtAbility extends VpnExtensionAbility {
     this.writeHeartbeat();
     this.heartbeatTimerId = setInterval(() => {
       this.writeHeartbeat();
-    }, 10000);
+    }, 5000);
   }
 
   private writeHeartbeat(): void {

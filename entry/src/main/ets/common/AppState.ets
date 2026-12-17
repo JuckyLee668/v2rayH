@@ -1,6 +1,5 @@
 import { vpnExtension, statistics } from '@kit.NetworkKit';
-import { Want, common, ConfigurationConstant, bundleManager, wantAgent, WantAgent } from '@kit.AbilityKit';
-import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
+import { Want, common, ConfigurationConstant, bundleManager } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { fileIo as fs, picker } from '@kit.CoreFileKit';
 import { buffer } from '@kit.ArkTS';
@@ -15,6 +14,7 @@ import { AppStore } from './AppStore';
 import { SubscriptionFetcher } from './SubscriptionFetcher';
 import { AppTheme } from './AppTheme';
 import { AppContextHolder } from './AppContextHolder';
+import { VpnKeepAlive } from './VpnKeepAlive';
 
 const VPN_WANT: Want = {
   bundleName: 'com.xii.v2rayh',
@@ -67,7 +67,6 @@ class PrefsOptions {
   autoUpdateSubs: boolean = false;
   autoConnect: boolean = false;
   failover: boolean = false;
-  keepAlive: boolean = false;
   speedTestMB: number = 20;
   speedTestConcurrency: number = 3;
   pingTimeoutSec: number = 10;
@@ -153,9 +152,6 @@ export class AppState {
   speedTestConcurrency: number = 3;
   // 延迟测试单节点超时（秒），超时记为“超时”
   pingTimeoutSec: number = 10;
-  // 后台保活：连接期间申请 DATA_TRANSFER 长时任务，防止退后台后进程被冻结
-  keepAlive: boolean = false;
-  private keepAliveTaskOn: boolean = false;
   private failoverTimerId: number = -1;
   private failoverFails: number = 0;
   private failoverCooldownUntil: number = 0;
@@ -196,6 +192,13 @@ export class AppState {
   init(ctx: common.Context): void {
     this.ctx = ctx;
     this.store.init(ctx.filesDir);
+    let abilityCtx = AppContextHolder.get();
+    if (abilityCtx !== undefined) {
+      VpnKeepAlive.attach(abilityCtx);
+    }
+    VpnKeepAlive.setLogger((line: string): void => {
+      this.appendRuntimeLog('[keepalive] ' + line);
+    });
     this.systemDark = AppStorage.get<boolean>('systemDarkFlag') === true;
     this.loadGroups();
     this.loadSettings();
@@ -229,7 +232,6 @@ export class AppState {
         this.autoUpdateSubs = p.autoUpdateSubs === true;
         this.autoConnect = p.autoConnect === true;
         this.failover = p.failover === true;
-        this.keepAlive = p.keepAlive === true;
         this.speedTestMB = this.normalizeSpeedTestMB(p.speedTestMB);
         this.speedTestConcurrency = this.normalizeSpeedTestConcurrency(p.speedTestConcurrency);
         this.pingTimeoutSec = this.normalizePingTimeoutSec(p.pingTimeoutSec);
@@ -244,7 +246,6 @@ export class AppState {
     p.autoUpdateSubs = this.autoUpdateSubs;
     p.autoConnect = this.autoConnect;
     p.failover = this.failover;
-    p.keepAlive = this.keepAlive;
     p.speedTestMB = this.speedTestMB;
     p.speedTestConcurrency = this.speedTestConcurrency;
     p.pingTimeoutSec = this.pingTimeoutSec;
@@ -271,60 +272,26 @@ export class AppState {
     }
   }
 
-  setKeepAlive(v: boolean): void {
-    this.keepAlive = v;
-    this.savePrefs();
-    if (v) {
-      this.startKeepAliveTask();
-    } else {
-      this.stopKeepAliveTask();
-    }
-  }
-
   // ---------- keep alive ----------
 
   private async startKeepAliveTask(): Promise<void> {
-    if (!this.keepAlive || !this.connected || this.keepAliveTaskOn) {
-      return;
-    }
     let ctx = AppContextHolder.get();
     if (ctx === undefined) {
       return;
     }
-    let wantAgentInfo: wantAgent.WantAgentInfo = {
-      wants: [{
-        bundleName: 'com.xii.v2rayh',
-        abilityName: 'EntryAbility'
-      }],
-      operationType: wantAgent.OperationType.START_ABILITY,
-      requestCode: 0
-    };
-    try {
-      let agent: WantAgent = await wantAgent.getWantAgent(wantAgentInfo);
-      await backgroundTaskManager.startBackgroundRunning(ctx,
-        backgroundTaskManager.BackgroundMode.DATA_TRANSFER, agent);
-      this.keepAliveTaskOn = true;
-      this.appendRuntimeLog('[keepalive] 后台保活长时任务已开启');
-    } catch (e) {
-      console.error('start keep-alive task failed: ' + JSON.stringify(e));
+    VpnKeepAlive.attach(ctx);
+    VpnKeepAlive.requestNotificationPermission();
+    // 连接期间始终申请长时任务，避免 VPN 扩展进程被系统冻结（issue #17/#18）
+    VpnKeepAlive.beginSession(this.nodeName(), this.connectedAt > 0 ? this.connectedAt : Date.now());
+    if (this.connected) {
+      await VpnKeepAlive.ensure();
     }
   }
 
   private async stopKeepAliveTask(): Promise<void> {
-    if (!this.keepAliveTaskOn) {
-      return;
-    }
-    this.keepAliveTaskOn = false;
-    let ctx = AppContextHolder.get();
-    if (ctx === undefined) {
-      return;
-    }
-    try {
-      await backgroundTaskManager.stopBackgroundRunning(ctx);
-      this.appendRuntimeLog('[keepalive] 后台保活长时任务已停止');
-    } catch (e) {
-      console.error('stop keep-alive task failed: ' + JSON.stringify(e));
-    }
+    // 无论长时任务是 AppState 主动开启的，还是 EntryAbility 退后台时自动开启的，
+    // 断开/失败时都必须释放，避免残留常驻通知
+    await VpnKeepAlive.release();
   }
 
   // ---------- vpn watchdog ----------
@@ -466,8 +433,13 @@ export class AppState {
     this.vpnWatchdogMisses = 0;
   }
 
-  private async checkVpnAlive(): Promise<void> {
-    if (!this.connected || this.vpnIntentionalRestart || this.vpnWatchdogBusy) {
+  private async checkVpnAlive(force: boolean = false): Promise<void> {
+    if (!this.connected) {
+      return;
+    }
+    // 后台保活任务万一被系统静默回收（未收到取消事件），看门狗轮询时兜底补挂
+    VpnKeepAlive.ensureIfNeeded();
+    if (this.vpnIntentionalRestart || this.vpnWatchdogBusy) {
       return;
     }
     if (Date.now() - this.vpnLastStartAt < VPN_START_GRACE_MS) {
@@ -481,6 +453,12 @@ export class AppState {
     let healthy: boolean = this.vpnExtensionHealthy();
     if (healthy) {
       this.vpnWatchdogMisses = 0;
+      return;
+    }
+    if (force) {
+      // 回到前台时立即恢复，不再等下一次看门狗轮询
+      this.vpnWatchdogMisses = 0;
+      await this.recoverVpnExtension();
       return;
     }
     this.vpnWatchdogMisses++;
@@ -558,6 +536,15 @@ export class AppState {
       return;
     }
     this.maybeAutoConnect();
+  }
+
+  /** 页面重新可见（含从后台切回前台）：立即补挂保活任务并检查 VPN 扩展是否还活着。 */
+  async onAppForeground(): Promise<void> {
+    if (!this.connected) {
+      return;
+    }
+    VpnKeepAlive.onForeground();
+    await this.checkVpnAlive(true);
   }
 
   private normalizeSpeedTestMB(v: number): number {
@@ -2209,6 +2196,7 @@ export class AppState {
       this.vpnLastStartAt = Date.now();
       this.status = '';
       this.refreshExitIp();
+      this.startKeepAliveTask();
       this.startVpnWatchdog();
       this.scheduleKernelFatalEarlyCheck();
     } else {
