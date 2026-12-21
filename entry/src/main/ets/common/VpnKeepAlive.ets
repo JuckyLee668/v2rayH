@@ -307,6 +307,9 @@ export class VpnKeepAlive {
     agent: WantAgent): Promise<TaskStartResult> {
     let result = new TaskStartResult();
     try {
+      // DATA_TRANSFER 没有匹配的实况窗子类型，不能走 ContinuousTaskRequest 的
+      // backgroundTaskSubmodes（主类型与子类型必须匹配，否则校验失败会退回 taskKeeping）。
+      // 使用文档推荐的 bgModes 重载，系统会自行创建可被同 ID 更新的通知。
       let modes: string[] = ['dataTransfer'];
       let res = await backgroundTaskManager.startBackgroundRunning(ctx, modes, agent);
       result.ok = true;
@@ -314,6 +317,8 @@ export class VpnKeepAlive {
       if (res !== undefined && res !== null) {
         result.notificationId = res.notificationId;
         result.continuousTaskId = res.continuousTaskId !== undefined ? res.continuousTaskId : -1;
+        VpnKeepAlive.log('dataTransfer 长时任务通知: id=' + res.notificationId.toString()
+          + ', slotType=' + res.slotType.toString() + ', contentType=' + res.contentType.toString());
       }
       return result;
     } catch (e) {
@@ -572,6 +577,8 @@ export class VpnKeepAlive {
     let request: notificationManager.NotificationRequest = {
       id: id,
       notificationSlotType: notificationManager.SlotType.LIVE_VIEW,
+      // 该通知由系统长时任务创建，这里只做进度更新，避免每次刷新被当作新发布而响铃
+      updateOnly: true,
       isAlertOnce: true,
       content: {
         notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_SYSTEM_LIVE_VIEW,
