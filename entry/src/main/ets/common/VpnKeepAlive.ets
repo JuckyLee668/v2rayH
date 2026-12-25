@@ -30,6 +30,7 @@ class TaskStartResult {
   kind: string = '';
   notificationId: number = -1;
   continuousTaskId: number = -1;
+  slotType: notificationManager.SlotType = notificationManager.SlotType.LIVE_VIEW;
 }
 
 export class VpnKeepAlive {
@@ -47,6 +48,8 @@ export class VpnKeepAlive {
   private static taskKind: string = '';
   private static notificationId: number = -1;
   private static continuousTaskId: number = -1;
+  private static slotType: notificationManager.SlotType = notificationManager.SlotType.LIVE_VIEW;
+  private static publishingProgress: boolean = false;
   private static progressFirstTimerId: number = -1;
   private static progressTimerId: number = -1;
   private static rearmTimerId: number = -1;
@@ -185,6 +188,8 @@ export class VpnKeepAlive {
     VpnKeepAlive.taskKind = '';
     VpnKeepAlive.notificationId = -1;
     VpnKeepAlive.continuousTaskId = -1;
+    VpnKeepAlive.slotType = notificationManager.SlotType.LIVE_VIEW;
+    VpnKeepAlive.publishingProgress = false;
   }
 
   private static resetTrafficBase(): void {
@@ -228,6 +233,7 @@ export class VpnKeepAlive {
       VpnKeepAlive.taskKind = result.kind;
       VpnKeepAlive.notificationId = result.notificationId;
       VpnKeepAlive.continuousTaskId = result.continuousTaskId;
+      VpnKeepAlive.slotType = result.slotType;
       VpnKeepAlive.rearmAttempt = 0;
       VpnKeepAlive.resetTrafficBase();
       if (VpnKeepAlive.sessionStartedAt <= 0) {
@@ -317,6 +323,7 @@ export class VpnKeepAlive {
       if (res !== undefined && res !== null) {
         result.notificationId = res.notificationId;
         result.continuousTaskId = res.continuousTaskId !== undefined ? res.continuousTaskId : -1;
+        result.slotType = res.slotType;
         VpnKeepAlive.log('dataTransfer 长时任务通知: id=' + res.notificationId.toString()
           + ', slotType=' + res.slotType.toString() + ', contentType=' + res.contentType.toString());
       }
@@ -562,41 +569,51 @@ export class VpnKeepAlive {
       return;
     }
     let id: number = VpnKeepAlive.notificationId;
-    if (id < 0) {
+    if (id < 0 || VpnKeepAlive.publishingProgress) {
       return;
     }
-    await VpnKeepAlive.readTraffic();
-    let line: string = VpnKeepAlive.progressText() + ' · ↑ '
-      + VpnKeepAlive.formatBytes(VpnKeepAlive.trafficTx) + ' ↓ '
-      + VpnKeepAlive.formatBytes(VpnKeepAlive.trafficRx);
-    let title: string = VpnKeepAlive.nodeName.length > 0 ? 'v2rayH · ' + VpnKeepAlive.nodeName : 'v2rayH';
-    let data: Record<string, Object> = {};
-    data['title'] = title;
-    data['fileName'] = line;
-    data['progressValue'] = 100;
-    let request: notificationManager.NotificationRequest = {
-      id: id,
-      notificationSlotType: notificationManager.SlotType.LIVE_VIEW,
-      // 该通知由系统长时任务创建，这里只做进度更新，避免每次刷新被当作新发布而响铃
-      updateOnly: true,
-      isAlertOnce: true,
-      content: {
-        notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_SYSTEM_LIVE_VIEW,
-        systemLiveView: {
-          typeCode: LIVE_VIEW_TYPE_CODE,
-          title: title,
-          text: line
-        }
-      },
-      template: {
-        name: LIVE_VIEW_TEMPLATE,
-        data: data
-      }
-    };
+    // 防止上一帧 publish 尚未完成时叠加下一次调用
+    VpnKeepAlive.publishingProgress = true;
     try {
+      await VpnKeepAlive.readTraffic();
+      let line: string = VpnKeepAlive.progressText() + ' · ↑ '
+        + VpnKeepAlive.formatBytes(VpnKeepAlive.trafficTx) + ' ↓ '
+        + VpnKeepAlive.formatBytes(VpnKeepAlive.trafficRx);
+      let title: string = VpnKeepAlive.nodeName.length > 0 ? 'v2rayH · ' + VpnKeepAlive.nodeName : 'v2rayH';
+      // 系统要求更新实况窗长时任务通知时必须携带 template（否则报 401
+      // “Owner must has template to update”）。
+      // progressValue 不能到 100，否则系统会判定传输已完成并结束实况窗，
+      // 下一次刷新又会重建实况窗而重新响铃；这里在 1~99 之间循环。
+      let elapsedSec: number = Math.floor((Date.now() - VpnKeepAlive.sessionStartedAt) / 1000);
+      if (elapsedSec < 0) {
+        elapsedSec = 0;
+      }
+      let progressValue: number = 1 + (elapsedSec % 99);
+      let data: Record<string, Object> = {};
+      data['title'] = title;
+      data['fileName'] = line;
+      data['progressValue'] = progressValue;
+      let request: notificationManager.NotificationRequest = {
+        id: id,
+        notificationSlotType: VpnKeepAlive.slotType,
+        content: {
+          notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_SYSTEM_LIVE_VIEW,
+          systemLiveView: {
+            typeCode: LIVE_VIEW_TYPE_CODE,
+            title: title,
+            text: line
+          }
+        },
+        template: {
+          name: LIVE_VIEW_TEMPLATE,
+          data: data
+        }
+      };
       await notificationManager.publish(request);
     } catch (e) {
       VpnKeepAlive.logThrottled('更新保活实况窗进度失败: ' + JSON.stringify(e));
+    } finally {
+      VpnKeepAlive.publishingProgress = false;
     }
   }
 
