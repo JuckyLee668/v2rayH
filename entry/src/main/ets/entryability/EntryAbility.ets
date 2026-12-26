@@ -5,6 +5,7 @@ import { window } from '@kit.ArkUI';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { AppContextHolder } from '../common/AppContextHolder';
 import { VpnKeepAlive } from '../common/VpnKeepAlive';
+import { PcTray } from '../common/PcTray';
 
 const DOMAIN = 0x0000;
 
@@ -35,16 +36,20 @@ export default class EntryAbility extends UIAbility {
 
   onDestroy(): void {
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onDestroy');
+    if (PcTray.isPc()) {
+      PcTray.removeTray();
+    }
   }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {
     // Main window is created, set main page for this ability
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onWindowStageCreate');
 
+    let mainWindow: window.Window | undefined = undefined;
     try {
-      let mainWindow = windowStage.getMainWindowSync();
+      mainWindow = windowStage.getMainWindowSync();
       mainWindow.setWindowLayoutFullScreen(true).then(() => {
-        syncAvoidArea(mainWindow);
+        syncAvoidArea(mainWindow as window.Window);
       }).catch((err: BusinessError) => {
         hilog.error(DOMAIN, 'testTag', 'Failed to set full screen. Cause: %{public}s', JSON.stringify(err));
       });
@@ -56,6 +61,12 @@ export default class EntryAbility extends UIAbility {
           AppStorage.setOrCreate('bottomRectHeight', data.area.bottomRect.height);
         }
       });
+      if (PcTray.isPc()) {
+        PcTray.attach(this.context, mainWindow);
+        mainWindow.on('windowWillClose', (): Promise<boolean> => {
+          return PcTray.requestClose();
+        });
+      }
     } catch (err) {
       hilog.error(DOMAIN, 'testTag', 'Failed to prepare immersive window. Cause: %{public}s', JSON.stringify(err));
     }
@@ -66,6 +77,9 @@ export default class EntryAbility extends UIAbility {
         return;
       }
       hilog.info(DOMAIN, 'testTag', 'Succeeded in loading the content.');
+      if (PcTray.isPc()) {
+        PcTray.ensureTray();
+      }
     });
 
     try {
