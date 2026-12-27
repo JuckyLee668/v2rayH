@@ -67,6 +67,7 @@ class PrefsOptions {
   autoUpdateSubs: boolean = false;
   autoConnect: boolean = false;
   failover: boolean = false;
+  closeToTray: boolean = false;
   speedTestMB: number = 20;
   speedTestConcurrency: number = 3;
   pingTimeoutSec: number = 10;
@@ -146,6 +147,8 @@ export class AppState {
   autoUpdateSubs: boolean = false;
   autoConnect: boolean = false;
   failover: boolean = false;
+  // PC/2in1：点击窗口关闭按钮时直接最小化到系统托盘，不再询问
+  closeToTray: boolean = false;
   // 下载测速单节点数据量上限（MB），可自定义
   speedTestMB: number = 20;
   // 下载测速同时测试的节点数，节点多时成倍缩短总耗时
@@ -232,6 +235,8 @@ export class AppState {
         this.autoUpdateSubs = p.autoUpdateSubs === true;
         this.autoConnect = p.autoConnect === true;
         this.failover = p.failover === true;
+        this.closeToTray = p.closeToTray === true;
+        AppStorage.setOrCreate('pcCloseToTray', this.closeToTray);
         this.speedTestMB = this.normalizeSpeedTestMB(p.speedTestMB);
         this.speedTestConcurrency = this.normalizeSpeedTestConcurrency(p.speedTestConcurrency);
         this.pingTimeoutSec = this.normalizePingTimeoutSec(p.pingTimeoutSec);
@@ -246,6 +251,7 @@ export class AppState {
     p.autoUpdateSubs = this.autoUpdateSubs;
     p.autoConnect = this.autoConnect;
     p.failover = this.failover;
+    p.closeToTray = this.closeToTray;
     p.speedTestMB = this.speedTestMB;
     p.speedTestConcurrency = this.speedTestConcurrency;
     p.pingTimeoutSec = this.pingTimeoutSec;
@@ -270,6 +276,12 @@ export class AppState {
     } else {
       this.stopFailoverMonitor();
     }
+  }
+
+  setCloseToTray(v: boolean): void {
+    this.closeToTray = v;
+    AppStorage.setOrCreate('pcCloseToTray', v);
+    this.savePrefs();
   }
 
   // ---------- keep alive ----------

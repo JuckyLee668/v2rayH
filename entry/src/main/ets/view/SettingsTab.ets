@@ -1,5 +1,6 @@
 import { AppState } from '../common/AppState';
 import { AppTheme } from '../common/AppTheme';
+import { PcTray } from '../common/PcTray';
 
 const SET_NAV: number = 0;
 const SET_BACKUP: number = 1;
@@ -20,6 +21,7 @@ export struct SettingsTab {
   @State @Watch('syncNavDepth') sub: number = SET_NAV;
   @State logKind: number = 0;
   @State logContent: string[] = [];
+  @State isPc: boolean = PcTray.isPc();
 
   private loadLog(): void {
     let text = this.app.logText(this.logKind);
@@ -533,6 +535,36 @@ export struct SettingsTab {
         .width('100%')
         .alignItems(VerticalAlign.Center)
         .padding({ left: 16, right: 16, top: 13, bottom: 13 })
+
+        if (this.isPc) {
+          Divider()
+            .strokeWidth(1)
+            .color(AppTheme.DIVIDER)
+
+          Row() {
+            Column() {
+              Text('关闭时最小化到托盘')
+                .fontSize(14)
+                .fontColor(AppTheme.TEXT)
+              Text('点击窗口关闭按钮时直接隐藏到系统托盘，双击托盘图标恢复界面')
+                .fontSize(11)
+                .fontColor(AppTheme.TEXT_SUB)
+                .margin({ top: 2 })
+                .maxLines(2)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+
+            Toggle({ type: ToggleType.Switch, isOn: this.app.closeToTray })
+              .onChange((v: boolean) => {
+                this.app.setCloseToTray(v);
+              })
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+          .padding({ left: 16, right: 16, top: 13, bottom: 13 })
+        }
       }
       .width('100%')
       .backgroundColor(AppTheme.CARD_BG)
