@@ -14,7 +14,7 @@ export class ConfigPair {
 
 export function buildSocksProxyOutbound(addr: string, port: number): string {
   let server = '{' + q('address') + ':' + q(addr) + ',' + q('port') + ':' + port.toString() + '}';
-  return '{' + q('protocol') + ':' + q('socks') + ',' + q('settings') + ':{' + q('servers') + ':[' + server + ']}'
+  return '{' + q('protocol') + ':' + q('socks') + ',' + q('settings') + ':' + server
     + ',' + q('tag') + ':' + q('proxy') + '}';
 }
 
@@ -42,7 +42,7 @@ function buildStreamSettings(s: ServerConfig): string {
     let ws = '{';
     ws += q('path') + ':' + q(s.path.length > 0 ? s.path : '/');
     if (s.host.length > 0) {
-      ws += ',' + q('headers') + ':{' + q('Host') + ':' + q(s.host) + '}';
+      ws += ',' + q('host') + ':' + q(s.host);
     }
     ws += '}';
     parts.push(q('wsSettings') + ':' + ws);
