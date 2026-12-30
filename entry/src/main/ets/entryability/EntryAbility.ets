@@ -119,7 +119,7 @@ export default class EntryAbility extends UIAbility {
       if (!fs.accessSync(path)) {
         return false;
       }
-      // 心跳由 VPN 扩展每 5 秒写入；超过 60 秒未更新视为 VPN 已停止
+      // 心跳由 VPN 扩展每 3 秒写入；超过 60 秒未更新视为 VPN 已停止
       return (Date.now() / 1000 - fs.statSync(path).mtime) < 60;
     } catch (err) {
       return false;

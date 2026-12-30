@@ -280,7 +280,7 @@ export default class MyVpnExtAbility extends VpnExtensionAbility {
     this.writeHeartbeat();
     this.heartbeatTimerId = setInterval(() => {
       this.writeHeartbeat();
-    }, 5000);
+    }, 3000);
   }
 
   private writeHeartbeat(): void {

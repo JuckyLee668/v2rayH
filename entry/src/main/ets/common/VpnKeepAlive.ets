@@ -14,7 +14,9 @@ import { statistics } from '@kit.NetworkKit';
  * 1. DATA_TRANSFER 长时任务需要持续刷新实况窗进度（这里每 2 秒带上 TUN 实时流量），
  *    进度长期不变会被系统判定为空闲并暂停（reason=-1）；
  * 2. 任务丢失/被系统取消后由 5 秒一次的 reconcile 兜底补挂；
- * 3. 通知被用户移除时尊重用户选择，本次会话不再自动申请。
+ * 3. dataTransfer 被系统按「低速率」暂停时，先 update 一次任务，仍无法恢复则停掉并重新申请，
+ *    同时缩短补挂退避时间，尽量避免主进程被冻结后长时间无法自愈；
+ * 4. 通知被用户移除时尊重用户选择，本次会话不再自动申请。
  */
 const LIVE_VIEW_TYPE_CODE: number = 8;
 const LIVE_VIEW_TEMPLATE: string = 'downloadTemplate';
@@ -22,7 +24,10 @@ const TUN_NAME: string = 'vpn-tun';
 const PROGRESS_FIRST_DELAY_MS: number = 1000;
 const PROGRESS_INTERVAL_MS: number = 2000;
 const RECONCILE_INTERVAL_MS: number = 5000;
-const REARM_DELAYS_MS: number[] = [30000, 60000, 120000];
+const REARM_DELAYS_MS: number[] = [5000, 15000, 30000, 60000];
+const TASK_REFRESH_INTERVAL_MS: number = 30000;
+const SUSPEND_RESCUE_DELAY_MS: number = 3000;
+const SUSPEND_RESCUE_MAX: number = 3;
 const LOG_THROTTLE_MS: number = 10 * 60 * 1000;
 
 class TaskStartResult {
@@ -52,6 +57,11 @@ export class VpnKeepAlive {
   private static publishingProgress: boolean = false;
   private static progressFirstTimerId: number = -1;
   private static progressTimerId: number = -1;
+  private static refreshTimerId: number = -1;
+  private static suspendRescueTimerId: number = -1;
+  private static suspendRescueAttempt: number = 0;
+  private static reapplying: boolean = false;
+  private static lastReapplyAt: number = 0;
   private static rearmTimerId: number = -1;
   private static reconcileTimerId: number = -1;
   private static rearmAttempt: number = 0;
@@ -91,6 +101,8 @@ export class VpnKeepAlive {
     VpnKeepAlive.wanted = true;
     VpnKeepAlive.userDismissed = false;
     VpnKeepAlive.rearmAttempt = 0;
+    VpnKeepAlive.suspendRescueAttempt = 0;
+    VpnKeepAlive.lastReapplyAt = 0;
     VpnKeepAlive.nodeName = nodeName;
     VpnKeepAlive.sessionStartedAt = startedAt > 0 ? startedAt : Date.now();
   }
@@ -110,11 +122,15 @@ export class VpnKeepAlive {
       return;
     }
     VpnKeepAlive.registerListeners();
-    if (VpnKeepAlive.active || VpnKeepAlive.starting) {
+    if (VpnKeepAlive.starting) {
       return;
     }
-    // 系统暂停的长时任务仍然存在，重复申请会被 9800005 拒绝，等待恢复事件即可
+    // 暂停态的长时任务无法直接再申请（9800005），先停掉再重新挂一个
     if (VpnKeepAlive.suspended) {
+      VpnKeepAlive.reapplySuspendedTask(false);
+      return;
+    }
+    if (VpnKeepAlive.active) {
       return;
     }
     VpnKeepAlive.clearRearmTimer();
@@ -126,10 +142,17 @@ export class VpnKeepAlive {
     if (!VpnKeepAlive.isWanted() || !VpnKeepAlive.engaged) {
       return;
     }
-    if (VpnKeepAlive.active || VpnKeepAlive.starting || VpnKeepAlive.suspended) {
+    if (VpnKeepAlive.starting) {
       return;
     }
     VpnKeepAlive.clearRearmTimer();
+    if (VpnKeepAlive.suspended) {
+      VpnKeepAlive.reapplySuspendedTask(true);
+      return;
+    }
+    if (VpnKeepAlive.active) {
+      return;
+    }
     VpnKeepAlive.ensure();
   }
 
@@ -138,7 +161,14 @@ export class VpnKeepAlive {
     if (!VpnKeepAlive.isWanted() || !VpnKeepAlive.engaged) {
       return;
     }
-    if (VpnKeepAlive.active || VpnKeepAlive.starting || VpnKeepAlive.suspended) {
+    if (VpnKeepAlive.starting) {
+      return;
+    }
+    if (VpnKeepAlive.suspended) {
+      VpnKeepAlive.reapplySuspendedTask(false);
+      return;
+    }
+    if (VpnKeepAlive.active) {
       return;
     }
     if (VpnKeepAlive.rearmTimerId >= 0) {
@@ -167,6 +197,8 @@ export class VpnKeepAlive {
 
   private static async stopTask(): Promise<void> {
     VpnKeepAlive.stopProgress();
+    VpnKeepAlive.stopTaskRefresh();
+    VpnKeepAlive.clearSuspendRescue();
     VpnKeepAlive.resetTrafficBase();
     let wasActive: boolean = VpnKeepAlive.active;
     let ctx = VpnKeepAlive.ctx;
@@ -181,6 +213,46 @@ export class VpnKeepAlive {
       VpnKeepAlive.log('后台保活长时任务已停止');
     } catch (e) {
       VpnKeepAlive.log('停止长时任务失败: ' + JSON.stringify(e));
+    }
+  }
+
+  /**
+   * 系统把 dataTransfer 任务按「低速率」暂停后，应用进程会被冻结，实况窗刷新也跟着停；
+   * 重新挂一个长时任务比等待系统恢复更快。这里先停掉暂停态任务再重新申请。
+   */
+  private static async reapplySuspendedTask(force: boolean): Promise<void> {
+    if (!VpnKeepAlive.isWanted() || VpnKeepAlive.ctx === undefined) {
+      return;
+    }
+    if (VpnKeepAlive.reapplying || VpnKeepAlive.starting) {
+      return;
+    }
+    let now: number = Date.now();
+    if (!force && now - VpnKeepAlive.lastReapplyAt < TASK_REFRESH_INTERVAL_MS) {
+      return;
+    }
+    VpnKeepAlive.reapplying = true;
+    VpnKeepAlive.lastReapplyAt = now;
+    VpnKeepAlive.log('长时任务处于暂停态，重新申请保活任务');
+    try {
+      VpnKeepAlive.stopProgress();
+      VpnKeepAlive.stopTaskRefresh();
+      VpnKeepAlive.resetTrafficBase();
+      let wasActive: boolean = VpnKeepAlive.active;
+      let ctx = VpnKeepAlive.ctx;
+      VpnKeepAlive.active = false;
+      VpnKeepAlive.suspended = false;
+      VpnKeepAlive.resetTaskIds();
+      if (wasActive && ctx !== undefined) {
+        try {
+          await backgroundTaskManager.stopBackgroundRunning(ctx);
+        } catch (e) {
+          VpnKeepAlive.logThrottled('停止暂停态长时任务失败: ' + JSON.stringify(e));
+        }
+      }
+      await VpnKeepAlive.startTask();
+    } finally {
+      VpnKeepAlive.reapplying = false;
     }
   }
 
@@ -241,6 +313,7 @@ export class VpnKeepAlive {
       }
       VpnKeepAlive.log('后台保活长时任务已开启(' + result.kind + ')');
       VpnKeepAlive.startProgress();
+      VpnKeepAlive.startTaskRefresh();
     } catch (e) {
       VpnKeepAlive.log('开启长时任务异常: ' + JSON.stringify(e));
       VpnKeepAlive.scheduleRearm();
@@ -397,6 +470,8 @@ export class VpnKeepAlive {
     let oldKind: string = VpnKeepAlive.taskKind;
     let reason: number = info.reason;
     VpnKeepAlive.stopProgress();
+    VpnKeepAlive.stopTaskRefresh();
+    VpnKeepAlive.clearSuspendRescue();
     VpnKeepAlive.resetTrafficBase();
     VpnKeepAlive.active = false;
     VpnKeepAlive.suspended = false;
@@ -425,10 +500,15 @@ export class VpnKeepAlive {
     }
     if (info.suspendState === true) {
       VpnKeepAlive.suspended = true;
-      // 暂停期间继续刷新实况窗，流量/时长变化可促使系统恢复任务
-      VpnKeepAlive.log('长时任务被系统暂停(reason=' + info.suspendReason.toString() + ')，继续刷新实况窗');
+      // 暂停期间继续刷新实况窗，同时尽快换一个新的长时任务，避免主进程被冻结后无法自愈
+      VpnKeepAlive.log('长时任务被系统暂停(reason=' + info.suspendReason.toString()
+        + ' ' + VpnKeepAlive.suspendReasonText(info.suspendReason) + ')，准备重新申请');
+      // 先尝试更新一次任务，部分低速率暂停可以通过 update 恢复
+      VpnKeepAlive.refreshTask(true);
+      VpnKeepAlive.scheduleSuspendRescue();
     } else {
       VpnKeepAlive.suspended = false;
+      VpnKeepAlive.clearSuspendRescue();
       VpnKeepAlive.log('长时任务已恢复');
       if (VpnKeepAlive.taskKind === 'dataTransfer') {
         VpnKeepAlive.startProgress();
@@ -445,6 +525,7 @@ export class VpnKeepAlive {
     }
     if (VpnKeepAlive.suspended) {
       VpnKeepAlive.suspended = false;
+      VpnKeepAlive.clearSuspendRescue();
       VpnKeepAlive.log('长时任务已恢复');
       if (VpnKeepAlive.taskKind === 'dataTransfer') {
         VpnKeepAlive.startProgress();
@@ -452,10 +533,104 @@ export class VpnKeepAlive {
     }
   }
 
+  private static suspendReasonText(reason: number): string {
+    if (reason === 4) {
+      return '数据传输速率过低';
+    }
+    if (reason === 11) {
+      return '违规使用长时任务';
+    }
+    if (reason === 12) {
+      return '系统负载过高';
+    }
+    if (reason === 19) {
+      return '用户未授权';
+    }
+    return 'reason=' + reason.toString();
+  }
+
   private static clearRearmTimer(): void {
     if (VpnKeepAlive.rearmTimerId >= 0) {
       clearTimeout(VpnKeepAlive.rearmTimerId);
       VpnKeepAlive.rearmTimerId = -1;
+    }
+  }
+
+  private static clearSuspendRescue(): void {
+    if (VpnKeepAlive.suspendRescueTimerId >= 0) {
+      clearTimeout(VpnKeepAlive.suspendRescueTimerId);
+      VpnKeepAlive.suspendRescueTimerId = -1;
+    }
+    VpnKeepAlive.suspendRescueAttempt = 0;
+  }
+
+  private static scheduleSuspendRescue(): void {
+    if (!VpnKeepAlive.isWanted() || VpnKeepAlive.ctx === undefined) {
+      return;
+    }
+    if (VpnKeepAlive.suspendRescueTimerId >= 0) {
+      return;
+    }
+    if (VpnKeepAlive.suspendRescueAttempt >= SUSPEND_RESCUE_MAX) {
+      return;
+    }
+    if (VpnKeepAlive.lastReapplyAt > 0
+      && Date.now() - VpnKeepAlive.lastReapplyAt < 60000) {
+      // 刚重新申请过仍被暂停，短时间内不要反复停/起长时任务
+      VpnKeepAlive.logThrottled('长时任务刚重新申请仍被暂停，暂缓再次申请');
+      return;
+    }
+    VpnKeepAlive.suspendRescueTimerId = setTimeout(() => {
+      VpnKeepAlive.suspendRescueTimerId = -1;
+      if (!VpnKeepAlive.suspended || !VpnKeepAlive.isWanted()) {
+        return;
+      }
+      VpnKeepAlive.suspendRescueAttempt++;
+      VpnKeepAlive.log('长时任务仍处于暂停态，第 '
+        + VpnKeepAlive.suspendRescueAttempt.toString() + ' 次重新申请');
+      VpnKeepAlive.reapplySuspendedTask(true);
+    }, SUSPEND_RESCUE_DELAY_MS);
+  }
+
+  /** 定期静默刷新长时任务，降低被系统按「长时间未更新」回收的概率（系统保证不响铃）。 */
+  private static startTaskRefresh(): void {
+    VpnKeepAlive.stopTaskRefresh();
+    VpnKeepAlive.refreshTimerId = setInterval(() => {
+      VpnKeepAlive.refreshTask();
+    }, TASK_REFRESH_INTERVAL_MS);
+  }
+
+  private static stopTaskRefresh(): void {
+    if (VpnKeepAlive.refreshTimerId >= 0) {
+      clearInterval(VpnKeepAlive.refreshTimerId);
+      VpnKeepAlive.refreshTimerId = -1;
+    }
+  }
+
+  private static async refreshTask(force: boolean = false): Promise<void> {
+    if (!VpnKeepAlive.active || VpnKeepAlive.taskKind !== 'dataTransfer') {
+      return;
+    }
+    if (VpnKeepAlive.suspended && !force) {
+      return;
+    }
+    let ctx = VpnKeepAlive.ctx;
+    if (ctx === undefined) {
+      return;
+    }
+    try {
+      let res: backgroundTaskManager.ContinuousTaskNotification =
+        await backgroundTaskManager.updateBackgroundRunning(ctx, ['dataTransfer']);
+      if (res !== undefined && res !== null) {
+        if (res.notificationId >= 0) {
+          VpnKeepAlive.notificationId = res.notificationId;
+        }
+        if (res.continuousTaskId !== undefined) {
+          VpnKeepAlive.continuousTaskId = res.continuousTaskId;
+        }
+      }
+    } catch (e) {
+      VpnKeepAlive.logThrottled('刷新长时任务失败: ' + JSON.stringify(e));
     }
   }
 

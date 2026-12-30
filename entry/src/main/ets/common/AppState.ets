@@ -1,6 +1,6 @@
-import { vpnExtension, statistics } from '@kit.NetworkKit';
+import { vpnExtension, statistics, connection } from '@kit.NetworkKit';
 import { Want, common, ConfigurationConstant, bundleManager } from '@kit.AbilityKit';
-import { BusinessError } from '@kit.BasicServicesKit';
+import { BusinessError, pasteboard } from '@kit.BasicServicesKit';
 import { fileIo as fs, picker } from '@kit.CoreFileKit';
 import { buffer } from '@kit.ArkTS';
 import testNapi from 'libentry.so';
@@ -44,8 +44,8 @@ const FAILOVER_COOLDOWN_MS: number = 120000;
 const FAILOVER_PROBE_TIMEOUT_MS: number = 15000;
 const LOG_TAIL_LINES: number = 400;
 
-const VPN_WATCHDOG_INTERVAL_MS: number = 10000;
-const VPN_HEARTBEAT_STALE_MS: number = 35000;
+const VPN_WATCHDOG_INTERVAL_MS: number = 5000;
+const VPN_HEARTBEAT_STALE_MS: number = 20000;
 const VPN_START_GRACE_MS: number = 30000;
 const VPN_KERNEL_FATAL_FILE: string = 'vpn_fatal.txt';
 const VPN_KERNEL_FATAL_EARLY_MS: number = 4000;
@@ -308,6 +308,26 @@ export class AppState {
 
   // ---------- vpn watchdog ----------
 
+  private vpnNetworkActive(): boolean {
+    try {
+      let nets: connection.NetHandle[] = connection.getAllNetsSync();
+      for (let i = 0; i < nets.length; i++) {
+        let caps: connection.NetCapabilities = connection.getNetCapabilitiesSync(nets[i]);
+        let bearers: connection.NetBearType[] | undefined = caps.bearerTypes;
+        if (bearers !== undefined) {
+          for (let j = 0; j < bearers.length; j++) {
+            if (bearers[j] === connection.NetBearType.BEARER_VPN) {
+              return true;
+            }
+          }
+        }
+      }
+    } catch (e) {
+      console.error('vpnNetworkActive check failed: ' + JSON.stringify(e));
+    }
+    return false;
+  }
+
   private vpnExtensionHealthy(): boolean {
     let ctx = AppContextHolder.get();
     if (ctx === undefined) {
@@ -315,22 +335,27 @@ export class AppState {
     }
     try {
       let path = ctx.filesDir + '/heartbeat.txt';
-      if (!fs.accessSync(path)) {
-        return false;
+      let fresh: boolean = false;
+      if (fs.accessSync(path)) {
+        let stat = fs.statSync(path);
+        if (stat.size > 0) {
+          let f = fs.openSync(path, fs.OpenMode.READ_ONLY);
+          let buf = new ArrayBuffer(stat.size);
+          fs.readSync(f.fd, buf);
+          fs.closeSync(f);
+          let ts: number = Number(buffer.from(buf).toString('utf-8').trim());
+          fresh = !isNaN(ts) && ts > 0 && Date.now() - ts < VPN_HEARTBEAT_STALE_MS;
+        }
       }
-      let stat = fs.statSync(path);
-      if (stat.size <= 0) {
-        return false;
+      if (fresh) {
+        return true;
       }
-      let f = fs.openSync(path, fs.OpenMode.READ_ONLY);
-      let buf = new ArrayBuffer(stat.size);
-      fs.readSync(f.fd, buf);
-      fs.closeSync(f);
-      let ts: number = Number(buffer.from(buf).toString('utf-8').trim());
-      if (isNaN(ts) || ts <= 0) {
-        return false;
+      // 后台/锁屏期间系统可能冻结扩展的 JS 定时器导致心跳停更，但 TUN 隧道仍在工作；
+      // 以系统 VPN 网络是否存活为准，避免回前台时无谓地断开重连（issue #24）
+      if (this.vpnNetworkActive()) {
+        return true;
       }
-      return Date.now() - ts < VPN_HEARTBEAT_STALE_MS;
+      return false;
     } catch (e) {
       console.error('vpnExtensionHealthy check failed: ' + JSON.stringify(e));
       return true;
@@ -2643,6 +2668,61 @@ export class AppState {
 
   clearLog(kind: number): void {
     this.store.writeText(kind === 1 ? F_XRAY_LOG : F_VPN_LOG, '');
+  }
+
+  async copyLog(kind: number): Promise<boolean> {
+    let text = this.logText(kind);
+    if (text.length === 0) {
+      this.status = '暂无日志可复制';
+      return false;
+    }
+    try {
+      let board = pasteboard.getSystemPasteboard();
+      let data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
+      await board.setData(data);
+      this.status = '日志已复制到剪贴板';
+      return true;
+    } catch (e) {
+      let err = e as BusinessError;
+      this.status = '复制失败: ' + err.code.toString();
+      return false;
+    }
+  }
+
+  logExportFileName(kind: number): string {
+    let prefix = kind === 1 ? 'v2rayh-xray-' : 'v2rayh-vpn-';
+    return prefix + this.timestamp() + '.log';
+  }
+
+  async exportLog(kind: number): Promise<boolean> {
+    if (this.ctx === undefined) {
+      this.status = '上下文未就绪';
+      return false;
+    }
+    let text = this.logText(kind);
+    if (text.length === 0) {
+      this.status = '暂无日志可导出';
+      return false;
+    }
+    try {
+      let p = new picker.DocumentViewPicker(this.ctx);
+      let options = new picker.DocumentSaveOptions();
+      options.newFileNames = [this.logExportFileName(kind)];
+      let uris = await p.save(options);
+      if (uris.length === 0) {
+        this.status = '已取消导出';
+        return false;
+      }
+      let f = fs.openSync(uris[0], fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+      fs.writeSync(f.fd, text);
+      fs.closeSync(f);
+      this.status = '日志已导出';
+      return true;
+    } catch (e) {
+      let err = e as BusinessError;
+      this.status = '导出失败: ' + err.code.toString();
+      return false;
+    }
   }
 
   // ---------- misc ----------

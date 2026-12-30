@@ -137,6 +137,15 @@ export function buildShareLink(s: ServerConfig): string {
   }
   if (s.protocol === 'anytls') {
     let q: string[] = [];
+    if (s.security === 'reality') {
+      q.push('security=reality');
+      appendParam(q, 'pbk', s.pbk);
+      appendParam(q, 'sid', s.sid);
+      appendParam(q, 'fp', s.fp);
+      if (s.spx.length > 0 && s.spx !== '/') {
+        appendParam(q, 'spx', s.spx);
+      }
+    }
     appendParam(q, 'sni', s.sni);
     if (s.insecure) {
       q.push('insecure=1');
@@ -428,12 +437,22 @@ function parseAnytls(link: string): ServerConfig | undefined {
   s.address = hp[0];
   s.port = parseInt(hp[1], 10);
   s.name = parts[2].length > 0 ? parts[2] : (s.address + ':' + s.port.toString());
-  s.security = 'tls';
+  s.security = getParam(parts[1], 'security');
+  if (s.security !== 'reality') {
+    s.security = 'tls';
+  }
   s.sni = getParam(parts[1], 'sni');
   if (s.sni.length === 0) {
     s.sni = getParam(parts[1], 'peer');
   }
   s.alpn = getParam(parts[1], 'alpn');
+  if (s.security === 'reality') {
+    s.fp = getParam(parts[1], 'fp');
+    s.pbk = getParam(parts[1], 'pbk');
+    s.sid = getParam(parts[1], 'sid');
+    let spx = getParam(parts[1], 'spx');
+    s.spx = spx.length > 0 ? spx : '/';
+  }
   let ins = getParam(parts[1], 'insecure');
   if (ins.length === 0) {
     ins = getParam(parts[1], 'allow_insecure');

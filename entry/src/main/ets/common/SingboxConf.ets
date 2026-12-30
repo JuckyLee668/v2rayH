@@ -45,7 +45,7 @@ function tlsFields(s: ServerConfig): string[] {
       parts.push(q('alpn') + ':[' + items.join(',') + ']');
     }
   }
-  if (s.fp.length > 0) {
+  if (s.fp.length > 0 && s.security !== 'reality') {
     parts.push(q('utls') + ':{' + q('enabled') + ':true,' + q('fingerprint') + ':' + q(s.fp) + '}');
   }
   if (s.security === 'reality') {

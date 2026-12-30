@@ -725,24 +725,59 @@ export struct SettingsTab {
           this.loadLog();
         } })
 
-        Blank()
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+      .margin({ top: 14 })
 
+      Row() {
+        Text('共 ' + this.logContent.length.toString() + ' 行 · ' + this.app.logMetaText(this.logKind) + ' · 最新在前')
+          .fontSize(11)
+          .fontColor(AppTheme.TEXT_WEAK)
+          .layoutWeight(1)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+
+        Text('复制')
+          .fontSize(12)
+          .fontColor(AppTheme.PRIMARY)
+          .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+          .backgroundColor(AppTheme.CHIP_BG)
+          .borderRadius(100)
+          .onClick(() => {
+            this.app.copyLog(this.logKind).then(() => {
+              this.toastResult();
+            });
+          })
+        Text('导出')
+          .fontSize(12)
+          .fontColor(AppTheme.PRIMARY)
+          .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+          .backgroundColor(AppTheme.CHIP_BG)
+          .borderRadius(100)
+          .margin({ left: 6 })
+          .onClick(() => {
+            this.app.exportLog(this.logKind).then(() => {
+              this.toastResult();
+            });
+          })
         Text('刷新')
           .fontSize(12)
           .fontColor(AppTheme.PRIMARY)
-          .padding({ left: 14, right: 14, top: 7, bottom: 7 })
+          .padding({ left: 12, right: 12, top: 6, bottom: 6 })
           .backgroundColor(AppTheme.CHIP_BG)
           .borderRadius(100)
+          .margin({ left: 6 })
           .onClick(() => {
             this.loadLog();
           })
         Text('清空')
           .fontSize(12)
           .fontColor(AppTheme.DANGER)
-          .padding({ left: 14, right: 14, top: 7, bottom: 7 })
+          .padding({ left: 12, right: 12, top: 6, bottom: 6 })
           .backgroundColor(AppTheme.CHIP_BG)
           .borderRadius(100)
-          .margin({ left: 8 })
+          .margin({ left: 6 })
           .onClick(() => {
             this.app.clearLog(this.logKind);
             this.loadLog();
@@ -750,15 +785,7 @@ export struct SettingsTab {
       }
       .width('100%')
       .alignItems(VerticalAlign.Center)
-      .margin({ top: 14 })
-
-      Text('共 ' + this.logContent.length.toString() + ' 行 · ' + this.app.logMetaText(this.logKind) + ' · 最新在前')
-        .fontSize(11)
-        .fontColor(AppTheme.TEXT_WEAK)
-        .width('100%')
-        .margin({ top: 10, left: 4 })
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
+      .margin({ top: 10 })
 
       if (this.logContent.length === 0) {
         Column() {

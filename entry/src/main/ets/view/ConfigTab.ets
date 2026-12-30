@@ -1194,6 +1194,33 @@ export struct ConfigTab {
       .width('100%')
       .margin({ top: 4 })
     }
+    if (this.editProtocol() === 'anytls') {
+      this.advLabel('TLS / 传输安全')
+      Flex({ wrap: FlexWrap.Wrap }) {
+        CfgChoiceChip({ label: 'tls', active: this.eSecurity !== 'reality', onPick: () => {
+          this.eSecurity = 'tls';
+        } })
+        CfgChoiceChip({ label: 'reality', active: this.eSecurity === 'reality', onPick: () => {
+          this.eSecurity = 'reality';
+        } })
+      }
+      .width('100%')
+      .margin({ top: 4 })
+      if (this.eSecurity === 'reality') {
+        CfgField({ label: '公钥 (pbk)', value: this.ePbk, placeholder: 'Reality public key', onEdit: (v: string) => {
+          this.ePbk = v;
+        } })
+        CfgField({ label: '短 ID (sid)', value: this.eSid, placeholder: '', onEdit: (v: string) => {
+          this.eSid = v;
+        } })
+        CfgField({ label: '指纹 (fp)', value: this.eFp, placeholder: 'chrome', onEdit: (v: string) => {
+          this.eFp = v;
+        } })
+        CfgField({ label: 'spiderX', value: this.eSpx, placeholder: '/', onEdit: (v: string) => {
+          this.eSpx = v;
+        } })
+      }
+    }
     if (this.editProtocol() === 'hy2' || this.editProtocol() === 'tuic' || this.editProtocol() === 'anytls') {
       CfgField({ label: 'SNI (服务器名称指示)', value: this.eSni, placeholder: '与服务器地址一致时留空', onEdit: (v: string) => {
         this.eSni = v;
@@ -1250,7 +1277,13 @@ export struct ConfigTab {
       return false;
     }
     let p: string = nodes[this.editIdx].protocol;
-    return p === 'hy2' && this.eInsecure;
+    if (p === 'tuic' || p === 'anytls') {
+      return true;
+    }
+    if (this.eInsecure && (p === 'hy2' || this.eSecurity === 'tls')) {
+      return true;
+    }
+    return false;
   }
 
   private saveNodeEdit(): void {
@@ -1677,10 +1710,16 @@ export struct ConfigTab {
       s.method = this.mMethod.trim().length > 0 ? this.mMethod.trim() : 'aes-128-gcm';
     }
     if (this.isSingboxProtocol()) {
-      s.security = 'tls';
+      s.security = this.mProtocol === 'anytls' && this.mSecurity === 'reality' ? 'reality' : 'tls';
       s.sni = this.mSni.trim();
       s.alpn = this.mAlpn.trim();
       s.insecure = this.mInsecure;
+      if (s.security === 'reality') {
+        s.pbk = this.mPbk.trim();
+        s.sid = this.mSid.trim();
+        s.fp = this.mFp.trim().length > 0 ? this.mFp.trim() : 'chrome';
+        s.spx = '/';
+      }
       if (this.mProtocol === 'hy2') {
         if (this.mObfs.trim().length > 0) {
           s.obfs = 'salamander';
@@ -1869,6 +1908,23 @@ export struct ConfigTab {
             }
 
             if (this.isSingboxProtocol()) {
+              if (this.mProtocol === 'anytls') {
+                Text('安全')
+                  .fontSize(12)
+                  .fontColor(AppTheme.TEXT_SUB)
+                  .width('100%')
+                  .margin({ top: 14 })
+                Flex({ wrap: FlexWrap.Wrap }) {
+                  CfgChoiceChip({ label: 'TLS', active: this.mSecurity !== 'reality', onPick: () => {
+                    this.mSecurity = 'tls';
+                  } })
+                  CfgChoiceChip({ label: 'REALITY', active: this.mSecurity === 'reality', onPick: () => {
+                    this.mSecurity = 'reality';
+                  } })
+                }
+                .width('100%')
+                .margin({ top: 4 })
+              }
               CfgField({ label: 'SNI', value: this.mSni, placeholder: '例如 www.example.com', onEdit: (v: string) => {
                 this.mSni = v;
               } })
@@ -1897,6 +1953,17 @@ export struct ConfigTab {
                     this.mPorts = v;
                   }
                 })
+              }
+              if (this.mProtocol === 'anytls' && this.mSecurity === 'reality') {
+                CfgField({ label: '公钥 (pbk)', value: this.mPbk, placeholder: 'REALITY 公钥', onEdit: (v: string) => {
+                  this.mPbk = v;
+                } })
+                CfgField({ label: 'Short ID', value: this.mSid, placeholder: '可留空', onEdit: (v: string) => {
+                  this.mSid = v;
+                } })
+                CfgField({ label: '指纹 (fp)', value: this.mFp, placeholder: 'chrome', onEdit: (v: string) => {
+                  this.mFp = v;
+                } })
               }
               Text('跳过证书验证 (insecure)')
                 .fontSize(12)
