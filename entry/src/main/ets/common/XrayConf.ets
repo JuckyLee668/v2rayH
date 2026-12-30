@@ -139,31 +139,39 @@ function buildProxyOutbound(s: ServerConfig): string {
   let stream = buildStreamSettings(s);
   let body = '';
   if (s.protocol === 'vless') {
-    let user = '{' + q('id') + ':' + q(s.uuid) + ',' + q('encryption') + ':' + q('none');
+    let settings = '{' + q('address') + ':' + q(s.address) + ',' + q('port') + ':' + s.port.toString()
+      + ',' + q('id') + ':' + q(s.uuid) + ',' + q('encryption') + ':' + q('none');
     if (s.flow.length > 0) {
-      user += ',' + q('flow') + ':' + q(s.flow);
+      settings += ',' + q('flow') + ':' + q(s.flow);
     }
-    user += '}';
-    let vnext = '{' + q('address') + ':' + q(s.address) + ',' + q('port') + ':' + s.port.toString() + ',' + q('users') + ':[' + user + ']}';
-    body = '{' + q('protocol') + ':' + q('vless') + ',' + q('settings') + ':{' + q('vnext') + ':[' + vnext + ']},' + q('streamSettings') + ':' + stream + '}';
+    settings += '}';
+    body = '{' + q('protocol') + ':' + q('vless') + ',' + q('settings') + ':' + settings
+      + ',' + q('streamSettings') + ':' + stream + '}';
   } else if (s.protocol === 'vmess') {
-    let user = '{' + q('id') + ':' + q(s.uuid) + ',' + q('alterId') + ':' + s.alterId.toString()
-      + ',' + q('security') + ':' + q(s.scy.length > 0 ? s.scy : 'auto') + '}';
-    let vnext = '{' + q('address') + ':' + q(s.address) + ',' + q('port') + ':' + s.port.toString() + ',' + q('users') + ':[' + user + ']}';
-    body = '{' + q('protocol') + ':' + q('vmess') + ',' + q('settings') + ':{' + q('vnext') + ':[' + vnext + ']},' + q('streamSettings') + ':' + stream + '}';
+    let settings = '{' + q('address') + ':' + q(s.address) + ',' + q('port') + ':' + s.port.toString()
+      + ',' + q('id') + ':' + q(s.uuid) + ',' + q('security') + ':'
+      + q(s.scy.length > 0 ? s.scy : 'auto') + '}';
+    body = '{' + q('protocol') + ':' + q('vmess') + ',' + q('settings') + ':' + settings
+      + ',' + q('streamSettings') + ':' + stream + '}';
   } else if (s.protocol === 'trojan') {
-    let server = '{' + q('address') + ':' + q(s.address) + ',' + q('port') + ':' + s.port.toString() + ',' + q('password') + ':' + q(s.password) + '}';
-    body = '{' + q('protocol') + ':' + q('trojan') + ',' + q('settings') + ':{' + q('servers') + ':[' + server + ']},' + q('streamSettings') + ':' + stream + '}';
+    let settings = '{' + q('address') + ':' + q(s.address) + ',' + q('port') + ':' + s.port.toString()
+      + ',' + q('password') + ':' + q(s.password) + '}';
+    body = '{' + q('protocol') + ':' + q('trojan') + ',' + q('settings') + ':' + settings
+      + ',' + q('streamSettings') + ':' + stream + '}';
   } else if (s.protocol === 'shadowsocks') {
-    let server = '{' + q('address') + ':' + q(s.address) + ',' + q('port') + ':' + s.port.toString() + ',' + q('method') + ':' + q(s.method) + ',' + q('password') + ':' + q(s.password) + '}';
-    body = '{' + q('protocol') + ':' + q('shadowsocks') + ',' + q('settings') + ':{' + q('servers') + ':[' + server + ']}}';
+    let settings = '{' + q('address') + ':' + q(s.address) + ',' + q('port') + ':' + s.port.toString()
+      + ',' + q('method') + ':' + q(s.method) + ',' + q('password') + ':' + q(s.password) + '}';
+    body = '{' + q('protocol') + ':' + q('shadowsocks') + ',' + q('settings') + ':' + settings + '}';
   } else if (s.protocol === 'http' || s.protocol === 'socks') {
-    let server = '{' + q('address') + ':' + q(s.address) + ',' + q('port') + ':' + s.port.toString();
-    if (s.username.length > 0 || s.password.length > 0) {
-      server += ',' + q('users') + ':[{' + q('user') + ':' + q(s.username) + ',' + q('pass') + ':' + q(s.password) + '}]';
+    let settings = '{' + q('address') + ':' + q(s.address) + ',' + q('port') + ':' + s.port.toString();
+    if (s.username.length > 0) {
+      settings += ',' + q('user') + ':' + q(s.username);
     }
-    server += '}';
-    body = '{' + q('protocol') + ':' + q(s.protocol) + ',' + q('settings') + ':{' + q('servers') + ':[' + server + ']}'
+    if (s.password.length > 0) {
+      settings += ',' + q('pass') + ':' + q(s.password);
+    }
+    settings += '}';
+    body = '{' + q('protocol') + ':' + q(s.protocol) + ',' + q('settings') + ':' + settings
       + ',' + q('streamSettings') + ':' + stream + '}';
   } else if (s.protocol === 'hy2') {
     let settings = '{' + q('version') + ':2,' + q('address') + ':' + q(s.address) + ','
