@@ -37,7 +37,7 @@ permissions:
 env:
   OHOS_GO_VERSION: ${{ github.event.inputs.ohos_go_version || 'v1.27.2-ohos-beta1' }}
   OHOS_SDK_VERSION: ${{ github.event.inputs.ohos_sdk_version || '6.1-Release' }}
-  XRAY_VERSION: v1.261109.0
+  XRAY_VERSION: v1.261222.0
 
 jobs:
   build:
@@ -159,8 +159,8 @@ jobs:
           # module versions), so the module proxy's @latest is frozen at
           # v1.260327.0 and the go.mod pin only resolves via the local replace
           # directive. The version of the kernel we actually vendor is baked
-          # into xray-core/core/core.go (Version_x/y/z).
-          vendored="$(awk '/Version_[xyz] byte/ { ver[substr($1, 9, 1)] = $NF } END { printf "v%s.%s.%s\n", ver["x"], ver["y"], ver["z"] }' native/libxray/xray-core/core/core.go)"
+          # into xray-core/common/version/version.go (Major/Minor/Patch).
+          vendored="$(awk '/Major byte/ { maj = $NF } /Minor byte/ { min = $NF } /Patch byte/ { pat = $NF } END { printf "v%s.%s.%s\n", maj, min, pat }' native/libxray/xray-core/common/version/version.go)"
           latest="$(gh release view --repo xtls/xray-core --json tagName --jq .tagName)"
           echo "vendored=${vendored}  latest=${latest}"
           case "$latest" in ""|null) echo "::warning::could not resolve upstream release tag"; exit 0 ;; esac

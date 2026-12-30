@@ -9,15 +9,17 @@ import (
 	"runtime"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/apernet/quic-go"
 	"github.com/apernet/quic-go/http3"
 	"github.com/xtls/xray-core/common"
+	xctx "github.com/xtls/xray-core/common/ctx"
 	"github.com/xtls/xray-core/common/errors"
+	"github.com/xtls/xray-core/common/http2"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/transport/internet"
-	"github.com/xtls/xray-core/transport/internet/finalmask"
 	"github.com/xtls/xray-core/transport/internet/hysteria/congestion"
 	"github.com/xtls/xray-core/transport/internet/hysteria/congestion/bbr"
 	"github.com/xtls/xray-core/transport/internet/tls"
@@ -30,22 +32,23 @@ type DOHResolver struct {
 	url    string
 	time   time.Time
 
-	udpAddr *net.UDPAddr
-	readCh  chan []byte
-	sendCh  chan []byte
-	closeCh chan struct{}
-	wg      sync.WaitGroup
-	mu      sync.Mutex
+	udpAddr   *net.UDPAddr
+	readCh    chan []byte
+	sendCh    chan []byte
+	closeOnce sync.Once
+	wg        sync.WaitGroup
+	mu        sync.Mutex
 }
 
-func NewDOHResolver(config *ResolverProto, dialer *finalmask.Dialer) (Resolver, error) {
+func NewDOHResolver(ctx context.Context, config *ResolverProto, dialer *internet.MaskDialer) (Resolver, error) {
 	if config.Worker < 1 {
 		return nil, errors.New("invalid worker")
 	}
 	if config.TlsConfig == nil {
 		return nil, errors.New("empty tls config")
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	// Detach the long-lived resolver lifecycle from the initial dial ctx; Close() cancels it.
+	ctx, cancel := xctx.ContextWithParents(context.WithoutCancel(ctx), dialer.Owner())
 	var tr http.RoundTripper
 	var setaddr func(addr net.Addr)
 	switch {
@@ -72,21 +75,26 @@ func NewDOHResolver(config *ResolverProto, dialer *finalmask.Dialer) (Resolver, 
 				if err != nil {
 					return nil, err
 				}
-				conn, err := dialer.DialUDP(dest)
+				conn, remoteAddr, err := dialer.DialUDP(ctx, dest)
 				if err != nil {
 					return nil, err
 				}
-				setaddr(conn.RemoteAddr())
-				tr := &quic.Transport{Conn: conn.(*net.PacketConnWrapper).PacketConn, DisableGSO: quicParams.DisableGSO}
+				setaddr(remoteAddr)
+				tr := &quic.Transport{Conn: conn, DisableGSO: quicParams.DisableGSO}
 				if !quicParams.DisableChromeParrot {
 					tr.ConnectionIDGenerator = quic.ZeroLengthConnectionIDGenerator{}
 					tlsCfg.GetCertificate = nil
 				}
-				qc, err := tr.Dial(ctx, conn.RemoteAddr(), tlsCfg, cfg)
+				closeTransport := func() {
+					_ = conn.Close()
+					_ = tr.Close()
+				}
+				qc, err := tr.Dial(ctx, remoteAddr, tlsCfg, cfg)
 				if err != nil {
+					closeTransport()
 					return nil, err
 				}
-				context.AfterFunc(qc.Context(), func() { tr.Close(); conn.Close() })
+				context.AfterFunc(qc.Context(), closeTransport)
 				switch quicParams.Congestion {
 				case "", "reno":
 				case "bbr":
@@ -101,31 +109,50 @@ func NewDOHResolver(config *ResolverProto, dialer *finalmask.Dialer) (Resolver, 
 		}
 	default:
 		tlsConfig := config.TlsConfig.GetTLSConfig()
-		tr = &http.Transport{
-			ForceAttemptHTTP2: true,
-			DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-				dest, err := net.ParseDestination("tcp:" + addr)
-				if err != nil {
-					return nil, err
-				}
-				conn, err := dialer.DialTCP(dest)
-				if err != nil {
-					return nil, err
-				}
-				setaddr(conn.RemoteAddr())
-				var tlsConn net.Conn
-				if fingerprint := tls.GetFingerprint(config.TlsConfig.Fingerprint); fingerprint != nil {
-					tlsConn = tls.UClient(conn, tlsConfig, fingerprint)
-					err = tlsConn.(*tls.UConn).HandshakeContext(ctx)
-				} else {
-					tlsConn = gotls.Client(conn, tlsConfig)
-					err = tlsConn.(*gotls.Conn).HandshakeContext(ctx)
-				}
-				if err != nil {
-					_ = conn.Close()
-					return nil, err
-				}
-				return tlsConn, nil
+		dial := func(dialCtx context.Context, addr string) (net.Conn, error) {
+			dest, err := net.ParseDestination("tcp:" + addr)
+			if err != nil {
+				return nil, err
+			}
+			rawConn, err := dialer.DialTCP(dialCtx, dest)
+			if err != nil {
+				return nil, err
+			}
+			conn := &dohConn{Conn: rawConn, stop: context.AfterFunc(ctx, func() { _ = rawConn.Close() })}
+			setaddr(conn.RemoteAddr())
+			var tlsConn net.Conn
+			if fingerprint := tls.GetFingerprint(config.TlsConfig.Fingerprint); fingerprint != nil {
+				tlsConn = tls.UClient(conn, tlsConfig, fingerprint)
+				err = tlsConn.(*tls.UConn).HandshakeContext(dialCtx)
+			} else {
+				tlsConn = gotls.Client(conn, tlsConfig)
+				err = tlsConn.(*gotls.Conn).HandshakeContext(dialCtx)
+			}
+			if err != nil {
+				_ = conn.Close()
+				return nil, err
+			}
+			return tlsConn, nil
+		}
+		tr = &dohTransport{
+			h2: &http2.Transport{
+				Browser:         http2.Chromium,
+				IdleConnTimeout: net.ConnIdleTimeout,
+				ReadIdleTimeout: net.ChromeH2KeepAlivePeriod,
+				DialTLSContext: func(ctx context.Context, _, addr string, _ *gotls.Config) (net.Conn, error) {
+					conn, err := dial(ctx, addr)
+					if err == nil && conn.(interface{ ConnectionState() gotls.ConnectionState }).ConnectionState().NegotiatedProtocol != http2.NextProtoTLS {
+						_ = conn.Close()
+						return nil, errHTTP1
+					}
+					return conn, err
+				},
+			},
+			h1: &http.Transport{
+				ForceAttemptHTTP2: true,
+				DialTLSContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
+					return dial(ctx, addr)
+				},
 			},
 		}
 	}
@@ -141,7 +168,6 @@ func NewDOHResolver(config *ResolverProto, dialer *finalmask.Dialer) (Resolver, 
 		udpAddr: &net.UDPAddr{IP: []byte{0, 0, 0, 0}},
 		readCh:  make(chan []byte),
 		sendCh:  make(chan []byte),
-		closeCh: make(chan struct{}),
 	}
 	for range config.Worker {
 		r.wg.Add(1)
@@ -151,13 +177,48 @@ func NewDOHResolver(config *ResolverProto, dialer *finalmask.Dialer) (Resolver, 
 	return r, nil
 }
 
-func (r *DOHResolver) closed() bool {
-	select {
-	case <-r.closeCh:
-		return true
-	default:
-		return false
+var errHTTP1 = errors.New("the DoH server does not speak h2")
+
+// dohTransport speaks h2 like Chromium. Once the server picks http/1.1 in ALPN it goes to net/http, which picks it for each connection.
+type dohTransport struct {
+	h2    *http2.Transport
+	h1    *http.Transport
+	http1 atomic.Bool
+}
+
+func (t *dohTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if !t.http1.Load() {
+		resp, err := t.h2.RoundTrip(r)
+		if err != errHTTP1 {
+			return resp, err
+		}
+		t.http1.Store(true)
+		if r.GetBody != nil { // A retry of h2 may have read the body already
+			body, err := r.GetBody()
+			if err != nil {
+				return nil, err
+			}
+			r = r.Clone(r.Context())
+			r.Body = body
+		}
 	}
+	return t.h1.RoundTrip(r)
+}
+
+func (t *dohTransport) CloseIdleConnections() {
+	t.h2.CloseIdleConnections()
+	t.h1.CloseIdleConnections()
+}
+
+// dohConn is closed together with the resolver. CloseIdleConnections skips an h2 connection whose canceled streams are not gone yet.
+type dohConn struct {
+	net.Conn
+	stop func() bool
+}
+
+func (c *dohConn) Close() error {
+	c.stop()
+	return c.Conn.Close()
 }
 
 func (r *DOHResolver) setaddr(addr net.Addr) {
@@ -213,7 +274,7 @@ func (r *DOHResolver) do(p []byte) error {
 			}
 		}
 		select {
-		case <-r.closeCh:
+		case <-r.ctx.Done():
 			pool4K.Put(p[:cap(p)])
 		case r.readCh <- p[:off]:
 		}
@@ -233,17 +294,12 @@ func (r *DOHResolver) do(p []byte) error {
 func (r *DOHResolver) worker() {
 	defer r.wg.Done()
 
-	var p []byte
-	for {
+	for r.ctx.Err() == nil {
+		var p []byte
 		select {
-		case <-r.closeCh:
+		case <-r.ctx.Done():
 			return
-		default:
-			select {
-			case <-r.closeCh:
-				return
-			case p = <-r.sendCh:
-			}
+		case p = <-r.sendCh:
 		}
 		if r.cooldown(time.Time{}) {
 			continue
@@ -272,30 +328,16 @@ func (r *DOHResolver) Read(p []byte) (n int, err error) {
 
 func (r *DOHResolver) Send(p []byte) {
 	select {
-	case <-r.closeCh:
-		return
-	default:
-		b := make([]byte, len(p))
-		copy(b, p)
-		select {
-		case <-r.closeCh:
-			return
-		case r.sendCh <- b:
-		}
+	case <-r.ctx.Done():
+	case r.sendCh <- append([]byte(nil), p...):
 	}
 }
 
 func (r *DOHResolver) Close() {
-	r.mu.Lock()
-	if r.closed() {
-		r.mu.Unlock()
-		return
-	}
-	close(r.closeCh)
-	r.mu.Unlock()
-	r.cancel()
-	r.wg.Wait()
-	r.client.CloseIdleConnections()
-	close(r.readCh)
-	// close(r.sendCh)
+	r.closeOnce.Do(func() {
+		r.cancel()
+		r.wg.Wait()
+		r.client.CloseIdleConnections()
+		close(r.readCh)
+	})
 }
